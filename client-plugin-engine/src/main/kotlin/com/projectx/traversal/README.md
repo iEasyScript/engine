@@ -195,7 +195,7 @@ landing on any of its tiles as the walk's end. `forceAccelerationPotion` drinks 
 **Requirements.** Base and spell keys always go; item keys with `useItems`. Lodestones, interface clicks, menu teleports
 and the Passage of the Abyss go only while nothing has attacked the player recently (attack memory: hitsplats and NPCs
 targeting the player nearby), since a hit cancels them. Every var and item is read by gameval name. The key list is
-fixed, as Hoor2's is. Items that are one item for a route (the Globetrotter arm guards' tiers) count whichever tier is
+fixed. Items that are one item for a route (the Globetrotter arm guards' tiers) count whichever tier is
 held (`ItemVariants`).
 
 **`WebWalker`** is a façade over this. `walk` routes and drives the traversal in a `TraversalDriver`, whose own re-routes
