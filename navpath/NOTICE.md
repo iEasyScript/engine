@@ -26,7 +26,8 @@ lines instead and starts from the walkable tile nearest each, and `navpathLocs -
 clickable locs in a box, the candidates for an area's ways in (`-Ploc=ID` finds a loc's placements instead, shells
 that transform into it included), and `npcSpawns -Pnpc=ID,...` lists where the cache spawns npcs. The paths are relative
 to `client-plugin-engine/`. CI
-adds the files to its copy of the map before shipping it; a tile upstream already has keeps upstream's row.
+adds the files to its copy of the map before shipping it; a tile upstream already has keeps upstream's row, and a
+diagonal step the cache allows only one way is evened out, since navpath's builder needs every step mirrored.
 `NavpathTilesTest` checks the generator against an area upstream maps and each added area against the cache. Once
 upstream maps an area, delete its file.
 - `tzekhaar-front.csv`: the TzekHaar Front, from the War's Retreat portal's landing to TzKal-Zuk.

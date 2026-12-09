@@ -25,8 +25,8 @@ ROUTE = {"start": {"wx": 3222, "wy": 3218, "plane": 0}, "goal": {"wx": 2440, "wy
          "profile": {"requirements": []}, "options": {"return_geometry": False, "only_actions": True}}
 ADDED_AREA_WALKS = {
     "the TzekHaar Front": ((992, 394, 0), (992, 426, 0)),
-    "Warforge's goblin tunnels": ((2312, 7330, 0), (2307, 7410, 0)),
-    "Infernal Source's Vestibule of Futility": ((2606, 7464, 3), (2661, 7452, 3)),
+    "Warforge's goblin tunnels": ((2281, 7335, 0), (2273, 7381, 0)),
+    "Infernal Source's Vestibule of Futility": ((2666, 7430, 3), (2587, 7461, 3)),
 }
 
 
