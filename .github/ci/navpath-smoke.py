@@ -4,7 +4,7 @@
     navpath-smoke.py <navpath archive dir> <navpath-map.db>
 
 The archive dir holds what the release ships: navpath-builder, navpath-service and their -baseline copies. Each
-pair has to build a snapshot, answer /health, plan Lumbridge to Castle Wars and walk an area we add to upstream's map
+pair has to build a snapshot, answer /health, plan Lumbridge to Castle Wars and walk the areas we add to upstream's map
 (navpath/added), which is everything a source update, a map update or a toolchain change can break before the
 launcher runs it.
 """
@@ -23,8 +23,15 @@ READY_SECONDS = 180
 EXE = ".exe" if os.name == "nt" else ""
 ROUTE = {"start": {"wx": 3222, "wy": 3218, "plane": 0}, "goal": {"wx": 2440, "wy": 3090, "plane": 0},
          "profile": {"requirements": []}, "options": {"return_geometry": False, "only_actions": True}}
-ADDED_AREA_WALK = {"start": {"wx": 992, "wy": 394, "plane": 0}, "goal": {"wx": 992, "wy": 426, "plane": 0},
-                   "profile": {"requirements": []}, "options": {"return_geometry": False}}
+ADDED_AREA_WALKS = {
+    "the TzekHaar Front": ((992, 394, 0), (992, 426, 0)),
+    "Warforge's goblin tunnels": ((2312, 7330, 0), (2307, 7410, 0)),
+    "Infernal Source's Vestibule of Futility": ((2606, 7464, 3), (2661, 7452, 3)),
+}
+
+
+def tile(xyz):
+    return {"wx": xyz[0], "wy": xyz[1], "plane": xyz[2]}
 
 
 def spare_port():
@@ -67,10 +74,12 @@ def serve_and_route(service, snapshot):
         if not answer.get("found") or not actions:
             sys.exit(f"{os.path.basename(service)} found no route: {json.dumps(answer)[:500]}")
         print(f"{os.path.basename(service)}: {len(actions)} actions, cost {answer.get('cost')}")
-        walk = post(f"{base}/route", ADDED_AREA_WALK)
-        if not walk.get("found"):
-            sys.exit(f"{os.path.basename(service)} cannot walk the TzekHaar Front: {json.dumps(walk)[:500]}")
-        print(f"{os.path.basename(service)}: TzekHaar Front walk, cost {walk.get('cost')}")
+        for area, (start, goal) in ADDED_AREA_WALKS.items():
+            walk = post(f"{base}/route", {"start": tile(start), "goal": tile(goal), "profile": {"requirements": []},
+                                          "options": {"return_geometry": False}})
+            if not walk.get("found"):
+                sys.exit(f"{os.path.basename(service)} cannot walk {area}: {json.dumps(walk)[:500]}")
+            print(f"{os.path.basename(service)}: walked {area}, cost {walk.get('cost')}")
     finally:
         process.kill()
         process.wait()

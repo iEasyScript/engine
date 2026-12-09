@@ -254,6 +254,25 @@ val engineBuildStamp by tasks.registering {
     }
 }
 
+tasks.register<JavaExec>("navpathLocs") {
+    group = "navpath"
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.projectx.game.collision.NavpathLocs")
+    jvmArgs("--enable-preview")
+    val box = providers.gradleProperty("box").map { it.split(',') }
+    val loc = providers.gradleProperty("loc").map { listOf(it) }.orElse(emptyList())
+    argumentProviders.add(CommandLineArgumentProvider { box.get() + loc.get() })
+}
+
+tasks.register<JavaExec>("npcSpawns") {
+    group = "navpath"
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.projectx.game.collision.NpcSpawns")
+    jvmArgs("--enable-preview")
+    val npcs = providers.gradleProperty("npc").map { it.split(',') }
+    argumentProviders.add(CommandLineArgumentProvider { npcs.get() })
+}
+
 // Map rows for an area upstream's navpath map lacks, from the game cache: -Pseed=x,y,plane -Pout=file.csv
 tasks.register<JavaExec>("navpathTiles") {
     group = "navpath"
@@ -261,8 +280,9 @@ tasks.register<JavaExec>("navpathTiles") {
     mainClass.set("com.projectx.game.collision.NavpathTiles")
     jvmArgs("--enable-preview")
     val seed = providers.gradleProperty("seed").map { it.split(',') }
+    val near = providers.gradleProperty("near").map { listOf("--near", it) }
     val out = providers.gradleProperty("out")
-    argumentProviders.add(CommandLineArgumentProvider { seed.get() + out.get() })
+    argumentProviders.add(CommandLineArgumentProvider { near.orElse(seed).get() + out.get() })
 }
 
 tasks.processResources {
