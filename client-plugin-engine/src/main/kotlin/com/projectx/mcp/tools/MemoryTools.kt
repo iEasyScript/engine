@@ -1,310 +1,227 @@
 package com.projectx.mcp.tools
 
+import com.projectx.game.memory.NativeAccess
 import com.projectx.game.platform.MemoryReadException
 import com.projectx.game.platform.PlatformMemory
-import com.projectx.game.memory.NativeAccess
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
-import io.modelcontextprotocol.kotlin.sdk.types.TextContent
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
-import java.io.File
+import kotlinx.serialization.json.JsonPrimitive
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.util.Locale
 
 object MemoryTools {
+    private const val STRING_BYTES = 256
+    private const val MATRIX_BYTES = 64L
+    private const val MAX_COUNT = 1024
+    private const val ABSOLUTE_PREFIX = "abs:"
+    private val TYPES = listOf("byte", "short", "int", "long", "float", "double", "pointer", "string")
 
     fun register(server: Server): Int {
-        registerReadMemory(server)
-        registerReadStructField(server)
-        registerDerefPointer(server)
-        registerDumpMatrix(server)
+        server.tool(
+            "read_memory",
+            "Reads count consecutive typed values (byte, short, int, long, float, double, pointer, string) at an address. " +
+                "Addresses are relative to the process image base unless prefixed abs:, so paste an absolute addr from another tool as abs:0x...",
+            schema("address", "type") {
+                prop("address", "string", "Hex (0x...) or decimal; base-relative unless prefixed abs:.")
+                prop("type", "string", TYPES.joinToString(", "))
+                prop("count", "integer", "Values to read, default 1, max $MAX_COUNT.")
+            },
+        ) { args -> safeCall { readMemory(args) } }
+        server.tool(
+            "read_struct_field",
+            "Reads one typed value at base + offset, for checking a single struct field from the offset tables.",
+            schema("base_address", "offset", "type") {
+                prop("base_address", "string", "Struct address; base-relative unless prefixed abs:.")
+                prop("offset", "string", "Field offset, hex or decimal.")
+                prop("type", "string", TYPES.joinToString(", "))
+            },
+        ) { args -> safeCall { readStructField(args) } }
+        server.tool(
+            "deref_pointer",
+            "Follows a pointer chain: every offset but the last is applied after reading the pointer at the current address; " +
+                "the last is added and the result read as final_type. Reports each hop.",
+            schema("address", "offsets") {
+                prop("address", "string", "Start address; base-relative unless prefixed abs:.")
+                array("offsets", "string", "Offsets, hex or decimal, applied in order.")
+                prop("final_type", "string", "Type read at the end of the chain, default pointer.")
+            },
+        ) { args -> safeCall { derefPointer(args) } }
+        server.tool(
+            "dump_matrix",
+            "Shows 16 floats at an address as a column-major 4x4 matrix (rows hold elements r, r+4, r+8, r+12).",
+            schema("address") { prop("address", "string", "Matrix address; base-relative unless prefixed abs:.") },
+        ) { args -> safeCall { dumpMatrix(resolveAddress(args.requireStr("address"))) } }
         return 4
     }
 
-    private fun registerReadMemory(server: Server) {
-        server.addTool(
-            name = "read_memory",
-            description = "Read typed value(s) at an absolute memory address. " +
-                "Types: byte, short, int, long, float, double, pointer, string. " +
-                "Address is relative to process base unless prefixed with 'abs:'.",
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("address") {
-                        put("type", "string")
-                        put("description", "Hex address (e.g. '0x16F8CE0'). Relative to process base by default. Prefix 'abs:' for absolute.")
-                    }
-                    putJsonObject("type") {
-                        put("type", "string")
-                        put("description", "Data type: byte, short, int, long, float, double, pointer, string")
-                    }
-                    putJsonObject("count") {
-                        put("type", "integer")
-                        put("description", "Number of values to read (default 1)")
-                    }
-                },
-                required = listOf("address", "type")
-            )
-        ) { request ->
-            safeCall {
-                val args = request.arguments ?: error("Missing arguments")
-                val address = resolveAddress(args["address"]?.jsonPrimitive?.content ?: error("Missing address"))
-                val type = args["type"]?.jsonPrimitive?.content ?: error("Missing type")
-                val count = args["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1
-
-                val readSize = count * typeSize(type)
-                validateAddress(address, readSize)
-
-                val result = StringBuilder()
-                result.appendLine("Reading $count x $type at 0x${address.toString(16)}")
-
-                val seg = MemorySegment.ofAddress(address).reinterpret(count * 16L)
-                for (i in 0 until count) {
-                    val offset = i * typeSize(type)
-                    val value = readTyped(seg, offset, type)
-                    if (count > 1) result.append("[$i] ")
-                    result.appendLine(value)
-                }
-
-                result.toString()
-            }
-        }
-    }
-
-    private fun registerReadStructField(server: Server) {
-        server.addTool(
-            name = "read_struct_field",
-            description = "Read a typed value at base_address + offset. Convenience for struct field access.",
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("base_address") {
-                        put("type", "string")
-                        put("description", "Hex base address (relative to process base by default, prefix 'abs:' for absolute)")
-                    }
-                    putJsonObject("offset") {
-                        put("type", "string")
-                        put("description", "Hex or decimal offset (e.g. '0x194b8' or '1234')")
-                    }
-                    putJsonObject("type") {
-                        put("type", "string")
-                        put("description", "Data type: byte, short, int, long, float, double, pointer, string")
-                    }
-                },
-                required = listOf("base_address", "offset", "type")
-            )
-        ) { request ->
-            safeCall {
-                val args = request.arguments ?: error("Missing arguments")
-                val base = resolveAddress(args["base_address"]?.jsonPrimitive?.content ?: error("Missing base_address"))
-                val offset = parseNumber(args["offset"]?.jsonPrimitive?.content ?: error("Missing offset"))
-                val type = args["type"]?.jsonPrimitive?.content ?: error("Missing type")
-                val addr = base + offset
-                validateAddress(addr, typeSize(type))
-
-                val seg = MemorySegment.ofAddress(addr).reinterpret(16L)
-                val value = readTyped(seg, 0L, type)
-
-                "base=0x${base.toString(16)} + offset=0x${offset.toString(16)} = 0x${addr.toString(16)}\nValue ($type): $value"
-            }
-        }
-    }
-
-    private fun registerDerefPointer(server: Server) {
-        server.addTool(
-            name = "deref_pointer",
-            description = "Follow a pointer chain: read ptr at address, add offset[0], read ptr, add offset[1], etc. " +
-                "Returns intermediate addresses and final value.",
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("address") {
-                        put("type", "string")
-                        put("description", "Starting hex address (relative to process base by default)")
-                    }
-                    putJsonObject("offsets") {
-                        put("type", "array")
-                        put("description", "Array of hex offset strings to follow (e.g. ['0x194b8', '0x10'])")
-                    }
-                    putJsonObject("final_type") {
-                        put("type", "string")
-                        put("description", "Type to read at final address (default: pointer)")
-                    }
-                },
-                required = listOf("address", "offsets")
-            )
-        ) { request ->
-            safeCall {
-                val args = request.arguments ?: error("Missing arguments")
-                val startAddr = resolveAddress(args["address"]?.jsonPrimitive?.content ?: error("Missing address"))
-                val offsets = args["offsets"]?.jsonArray?.map { parseNumber(it.jsonPrimitive.content) }
-                    ?: error("Missing offsets array")
-                val finalType = args["final_type"]?.jsonPrimitive?.content ?: "pointer"
-
-                val result = StringBuilder()
-                result.appendLine("Start: 0x${startAddr.toString(16)}")
-
-                var current = startAddr
-                for ((i, offset) in offsets.withIndex()) {
-                    val isLast = (i == offsets.lastIndex)
-
-                    if (isLast) {
-                        val finalAddr = current + offset
-                        validateAddress(finalAddr, typeSize(finalType))
-                        val seg = MemorySegment.ofAddress(finalAddr).reinterpret(16L)
-                        val value = readTyped(seg, 0L, finalType)
-                        result.appendLine("  + 0x${offset.toString(16)} = 0x${finalAddr.toString(16)} -> $finalType: $value")
-                    } else {
-                        validateAddress(current, 8L)
-                        val seg = MemorySegment.ofAddress(current).reinterpret(8L)
-                        val ptrValue = seg.get(ValueLayout.JAVA_LONG, 0L)
-                        result.appendLine("  [0x${current.toString(16)}] -> 0x${ptrValue.toString(16)}")
-                        current = ptrValue + offset
-                        result.appendLine("  + 0x${offset.toString(16)} = 0x${current.toString(16)}")
-                    }
-                }
-
-                result.toString()
-            }
-        }
-    }
-
-    private fun registerDumpMatrix(server: Server) {
-        server.addTool(
-            name = "dump_matrix",
-            description = "Read 16 floats at an address as a 4x4 column-major matrix.",
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("address") {
-                        put("type", "string")
-                        put("description", "Hex address of the matrix (relative to process base by default)")
-                    }
-                },
-                required = listOf("address")
-            )
-        ) { request ->
-            safeCall {
-                val args = request.arguments ?: error("Missing arguments")
-                val addr = resolveAddress(args["address"]?.jsonPrimitive?.content ?: error("Missing address"))
-                validateAddress(addr, 64L)
-
-                val seg = MemorySegment.ofAddress(addr).reinterpret(64L)
-                val m = FloatArray(16) { seg.get(ValueLayout.JAVA_FLOAT, it * 4L) }
-
-                val result = StringBuilder()
-                result.appendLine("4x4 Matrix at 0x${addr.toString(16)} (column-major):")
-                for (row in 0..3) {
-                    result.appendLine("  [%12.6f %12.6f %12.6f %12.6f]".format(
-                        m[row], m[row + 4], m[row + 8], m[row + 12]
-                    ))
-                }
-
-                result.toString()
-            }
-        }
-    }
-
     fun validateAddress(addr: Long, size: Long) {
-        if (addr == 0L) error("NULL pointer (address 0x0)")
-        if (addr < 0) error("Negative address: 0x${addr.toULong().toString(16)}")
+        check(addr != 0L) { "address is a NULL pointer" }
+        check(addr > 0L) { "address ${hex(addr)} is negative" }
+        probe(addr, size)
+        if (size > 1) probe(addr + size - 1, size)
+    }
 
-        // A one-byte read at each end answers "is this mapped" without a region list, the same on both platforms.
+    private fun probe(at: Long, size: Long) {
         try {
-            PlatformMemory.read(addr, ByteArray(1), 1)
-            if (size > 1) PlatformMemory.read(addr + size - 1, ByteArray(1), 1)
+            check(PlatformMemory.read(at, ByteArray(1), 1)) { "read of ${hex(at)} refused" }
         } catch (e: MemoryReadException) {
             throw IllegalStateException(
-                "Address 0x${addr.toULong().toString(16)} (size=$size) is not in a mapped memory region. " +
-                    "The game client may have been re-injected - use get_game_state to verify.",
+                "${hex(at)} ($size bytes) is not mapped; the client may have been re-injected, check get_game_state",
                 e,
             )
         }
     }
 
     fun resolveAddress(raw: String): Long {
-        val trimmed = raw.trim()
-        return if (trimmed.startsWith("abs:")) {
-            parseNumber(trimmed.removePrefix("abs:"))
-        } else {
-            NativeAccess.BASE_ADDR.address() + parseNumber(trimmed)
-        }
+        val text = raw.trim()
+        if (text.startsWith(ABSOLUTE_PREFIX, ignoreCase = true)) return parseNumber(text.substring(ABSOLUTE_PREFIX.length))
+        return NativeAccess.BASE_ADDR.address() + parseNumber(text)
     }
 
     fun parseNumber(s: String): Long {
-        val trimmed = s.trim()
-        return if (trimmed.startsWith("0x", ignoreCase = true)) {
-            java.lang.Long.parseUnsignedLong(trimmed.removePrefix("0x").removePrefix("0X"), 16)
+        val text = s.trim()
+        return if (text.startsWith("0x") || text.startsWith("0X")) text.substring(2).toULong(16).toLong() else text.toLong()
+    }
+
+    fun readTyped(seg: MemorySegment, offset: Long, type: String): String = when (type.lowercase()) {
+        "byte" -> signedAndHex(seg.get(ValueLayout.JAVA_BYTE, offset).toLong(), 0xFFL)
+        "short" -> signedAndHex(seg.get(ValueLayout.JAVA_SHORT_UNALIGNED, offset).toLong(), 0xFFFFL)
+        "int" -> signedAndHex(seg.get(ValueLayout.JAVA_INT_UNALIGNED, offset).toLong(), 0xFFFF_FFFFL)
+        "long" -> signedAndHex(seg.get(ValueLayout.JAVA_LONG_UNALIGNED, offset), -1L)
+        "float" -> seg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, offset).toString()
+        "double" -> seg.get(ValueLayout.JAVA_DOUBLE_UNALIGNED, offset).toString()
+        "pointer", "ptr" -> pointerText(seg.get(ValueLayout.JAVA_LONG_UNALIGNED, offset))
+        "string" -> stringText(seg, offset)
+        else -> throw IllegalStateException("unknown type '$type'; supported: ${TYPES.joinToString(", ")}")
+    }
+
+    fun typeSize(type: String): Long = when (type.lowercase()) {
+        "byte" -> 1
+        "short" -> 2
+        "int", "float" -> 4
+        "string" -> STRING_BYTES.toLong()
+        else -> 8
+    }
+
+    fun safeCall(block: () -> String): CallToolResult = try {
+        textResult(onGameTick(block = block), isError = false)
+    } catch (t: Throwable) {
+        textResult("ERROR: ${t.javaClass.simpleName}: ${t.message}", isError = true)
+    }
+
+    internal fun copy(addr: Long, size: Long): MemorySegment {
+        validateAddress(addr, size)
+        val bytes = ByteArray(size.toInt())
+        check(PlatformMemory.read(addr, bytes, bytes.size)) { "read of ${hex(addr)} ($size bytes) refused" }
+        return MemorySegment.ofArray(bytes)
+    }
+
+    /** A string may end just before a page that is not mapped, so it is copied up to the first byte that cannot be read. */
+    internal fun copyString(addr: Long): MemorySegment {
+        validateAddress(addr, 1)
+        val bytes = ByteArray(STRING_BYTES)
+        val one = ByteArray(1)
+        var length = 0
+        while (length < STRING_BYTES && readableByte(addr + length, one)) {
+            bytes[length++] = one[0]
+            if (one[0] == 0.toByte()) break
+        }
+        return MemorySegment.ofArray(bytes.copyOf(length))
+    }
+
+    private fun readableByte(at: Long, into: ByteArray): Boolean = try {
+        PlatformMemory.read(at, into, 1)
+    } catch (_: MemoryReadException) {
+        false
+    }
+
+    internal fun readAt(addr: Long, type: String): String {
+        val normalized = requireType(type)
+        val segment = if (normalized == "string") copyString(addr) else copy(addr, typeSize(normalized))
+        return readTyped(segment, 0, normalized)
+    }
+
+    private fun requireType(type: String): String {
+        val normalized = type.lowercase().let { if (it == "ptr") "pointer" else it }
+        if (normalized !in TYPES) throw IllegalStateException("unknown type '$type'; supported: ${TYPES.joinToString(", ")}")
+        return normalized
+    }
+
+    private fun readMemory(args: JsonObject?): String {
+        val address = resolveAddress(args.requireStr("address"))
+        val type = requireType(args.requireStr("type"))
+        val count = args.int("count") ?: 1
+        if (count !in 1..MAX_COUNT) throw BadRequest("count must be 1..$MAX_COUNT")
+        val stride = typeSize(type)
+        val values = if (type == "string") {
+            (0 until count).map { readTyped(copyString(address + it * stride), 0, type) }
         } else {
-            trimmed.toLong()
+            val region = copy(address, stride * count)
+            (0 until count).map { readTyped(region, it * stride, type) }
         }
+        return buildString {
+            appendLine("read_memory: $count x $type at ${hex(address)}")
+            values.forEachIndexed { index, value -> appendLine(if (count > 1) "[$index] $value" else value) }
+        }.trimEnd()
     }
 
-    fun readTyped(seg: MemorySegment, offset: Long, type: String): String {
-        return when (type.lowercase()) {
-            "byte" -> {
-                val v = seg.get(ValueLayout.JAVA_BYTE, offset)
-                "$v (0x${(v.toInt() and 0xFF).toString(16)})"
-            }
-            "short" -> {
-                val v = seg.get(ValueLayout.JAVA_SHORT, offset)
-                "$v (0x${(v.toInt() and 0xFFFF).toString(16)})"
-            }
-            "int" -> {
-                val v = seg.get(ValueLayout.JAVA_INT, offset)
-                "$v (0x${v.toUInt().toString(16)})"
-            }
-            "long" -> {
-                val v = seg.get(ValueLayout.JAVA_LONG, offset)
-                "$v (0x${v.toULong().toString(16)})"
-            }
-            "float" -> {
-                val v = seg.get(ValueLayout.JAVA_FLOAT, offset)
-                "$v"
-            }
-            "double" -> {
-                val v = seg.get(ValueLayout.JAVA_DOUBLE, offset)
-                "$v"
-            }
-            "pointer", "ptr" -> {
-                val v = seg.get(ValueLayout.JAVA_LONG, offset)
-                "0x${v.toULong().toString(16)}" + if (v == 0L) " (NULL)" else ""
-            }
-            "string" -> {
-                val sb = StringBuilder()
-                for (i in 0 until 256) {
-                    val b = seg.get(ValueLayout.JAVA_BYTE, offset + i)
-                    if (b == 0.toByte()) break
-                    sb.append(b.toInt().toChar())
-                }
-                "\"$sb\" (${sb.length} chars)"
-            }
-            else -> error("Unknown type: $type. Supported: byte, short, int, long, float, double, pointer, string")
-        }
+    private fun readStructField(args: JsonObject?): String {
+        val base = resolveAddress(args.requireStr("base_address"))
+        val offset = parseNumber(args.requireStr("offset"))
+        val type = args.requireStr("type")
+        val address = base + offset
+        return "base ${hex(base)} + offset ${hex(offset)} = ${hex(address)}\n$type: ${readAt(address, type)}"
     }
 
-    fun typeSize(type: String): Long {
-        return when (type.lowercase()) {
-            "byte" -> 1L
-            "short" -> 2L
-            "int", "float" -> 4L
-            "long", "double", "pointer", "ptr" -> 8L
-            "string" -> 256L
-            else -> 8L
+    private fun derefPointer(args: JsonObject?): String {
+        var current = resolveAddress(args.requireStr("address"))
+        val offsets = (args?.get("offsets") as? JsonArray ?: throw BadRequest("missing required argument 'offsets'"))
+            .map { element -> parseNumber((element as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content ?: throw BadRequest("offsets must be strings")) }
+        val finalType = args.str("final_type") ?: "pointer"
+        val lines = mutableListOf("start ${hex(current)}")
+        offsets.forEachIndexed { index, offset ->
+            if (index < offsets.lastIndex) {
+                val pointer = copy(current, Long.SIZE_BYTES.toLong()).get(ValueLayout.JAVA_LONG_UNALIGNED, 0)
+                lines += "[${hex(current)}] -> ${hex(pointer)}"
+                current = pointer + offset
+                lines += "  + ${hex(offset)} = ${hex(current)}"
+            } else {
+                val final = current + offset
+                lines += "final ${hex(current)} + ${hex(offset)} = ${hex(final)}"
+                lines += "$finalType: ${readAt(final, finalType)}"
+            }
         }
+        return lines.joinToString("\n")
     }
 
-    fun safeCall(block: () -> String): CallToolResult {
-        return try {
-            val text = onGameTick { block() }
-            CallToolResult(content = listOf(TextContent(text = text)))
-        } catch (e: Throwable) {
-            CallToolResult(
-                content = listOf(TextContent(text = "ERROR: ${e.javaClass.simpleName}: ${e.message}")),
-                isError = true
-            )
+    internal fun dumpMatrix(address: Long): String = "matrix at ${hex(address)}\n" + matrixText(readMatrix(address))
+
+    internal fun readMatrix(address: Long): FloatArray {
+        val segment = copy(address, MATRIX_BYTES)
+        return FloatArray(16) { segment.get(ValueLayout.JAVA_FLOAT_UNALIGNED, it * 4L) }
+    }
+
+    internal fun matrixText(matrix: FloatArray): String = (0 until 4).joinToString("\n") { row ->
+        (0 until 4).joinToString(" ") { col -> "%14.6f".format(Locale.ROOT, matrix[col * 4 + row]) }
+    }
+
+    private fun signedAndHex(value: Long, mask: Long): String = "$value (${hex(value and mask)})"
+
+    private fun pointerText(value: Long): String = if (value == 0L) "0x0 (NULL)" else hex(value)
+
+    private fun stringText(seg: MemorySegment, offset: Long): String {
+        val available = (seg.byteSize() - offset).coerceIn(0, STRING_BYTES.toLong()).toInt()
+        val text = buildString {
+            for (i in 0 until available) {
+                val byte = seg.get(ValueLayout.JAVA_BYTE, offset + i)
+                if (byte == 0.toByte()) break
+                append((byte.toInt() and 0xFF).toChar())
+            }
         }
+        return "\"$text\" (${text.length} chars)"
     }
 }

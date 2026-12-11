@@ -1,381 +1,263 @@
 package com.projectx.mcp.tools
 
 import io.modelcontextprotocol.kotlin.sdk.server.Server
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 
 object ExploreTools {
+    private const val MAX_SCAN_BYTES = 16 * 1024 * 1024
+    private const val MAX_COMPARE_BYTES = 1024 * 1024
+    private const val DEFAULT_LIMIT = 100
+    private const val DEFAULT_DIFF_LIMIT = 200
+    private const val MAX_LIMIT = 10_000
+    private const val WILDCARD = -1
+
+    internal data class Diff(val offset: Int, val a: Byte, val b: Byte)
 
     fun register(server: Server): Int {
-        registerScanMemoryRegion(server)
-        registerScanForValue(server)
-        registerXrefPointerTo(server)
-        registerDumpStructAt(server)
-        registerCompareMemory(server)
+        server.tool(
+            "scan_memory_region",
+            "Searches one memory region for a byte pattern of space-separated hex bytes; ?? or ? matches any byte, 0x per " +
+                "token is optional. Returns addr, size, pattern, matches, truncated and items {addr, offset_in_region}.",
+            schema("address", "size", "pattern") {
+                prop("address", "string", "Region start; base-relative unless prefixed abs:.")
+                prop("size", "integer", "Region size in bytes, 1..$MAX_SCAN_BYTES.")
+                prop("pattern", "string", "e.g. \"48 8B ?? 0x05\".")
+                prop("limit", "integer", "Matches to return, default $DEFAULT_LIMIT, max $MAX_LIMIT.")
+            },
+        ) { args -> safeJsonCall("scan_memory_region") { scanPattern(args) } }
+        server.tool(
+            "scan_for_value",
+            "Scans one memory region for an exact int, long or float (floats compare bit for bit). Returns addr, size, type, " +
+                "value, stride, matches, truncated and items {addr, offset_in_region}.",
+            schema("address", "size", "type", "value") {
+                prop("address", "string", "Region start; base-relative unless prefixed abs:.")
+                prop("size", "integer", "Region size in bytes, 1..$MAX_SCAN_BYTES.")
+                prop("type", "string", "int, long or float.")
+                prop("value", "number", "Value to find, as decimal text.")
+                prop("limit", "integer", "Matches to return, default $DEFAULT_LIMIT, max $MAX_LIMIT.")
+                prop("stride", "integer", "Step between candidates in bytes, default the type size, at least 1.")
+            },
+        ) { args -> safeJsonCall("scan_for_value") { scanValue(args) } }
+        server.tool(
+            "xref_pointer_to",
+            "Finds the 8-byte-aligned slots of a region (stepping from its start) that hold a target pointer. Absolute heap " +
+                "pointers need abs:. Returns target_addr, region_addr, size, matches, truncated and items.",
+            schema("target", "region_address", "size") {
+                prop("target", "string", "Pointer value to look for; base-relative unless prefixed abs:.")
+                prop("region_address", "string", "Region start; base-relative unless prefixed abs:.")
+                prop("size", "integer", "Region size in bytes, 1..$MAX_SCAN_BYTES.")
+                prop("limit", "integer", "Matches to return, default $DEFAULT_LIMIT, max $MAX_LIMIT.")
+            },
+        ) { args -> safeJsonCall("xref_pointer_to") { xref(args) } }
+        server.tool(
+            "dump_struct_at",
+            "Overlays a field list (take the layout from the offset tables) on an address and reads every field in one call. " +
+                "Returns addr and fields {name, offset_hex, type, value | error}; one bad field does not fail the rest.",
+            schema("address", "fields") {
+                prop("address", "string", "Struct address; base-relative unless prefixed abs:.")
+                array("fields", "object", "Each {name, offset (hex or decimal string), type}.")
+            },
+        ) { args -> safeJsonCall("dump_struct_at") { dumpStruct(args) } }
+        server.tool(
+            "compare_memory",
+            "Byte-by-byte diff of two equal-size regions. Returns addr_a, addr_b, size, diff_count, identical, truncated " +
+                "and items {offset, byte_a, byte_b}.",
+            schema("addr_a", "addr_b", "size") {
+                prop("addr_a", "string", "First region; base-relative unless prefixed abs:.")
+                prop("addr_b", "string", "Second region; base-relative unless prefixed abs:.")
+                prop("size", "integer", "Bytes to compare, 1..$MAX_COMPARE_BYTES.")
+                prop("limit", "integer", "Differences to list, default $DEFAULT_DIFF_LIMIT, max $MAX_LIMIT.")
+            },
+        ) { args -> safeJsonCall("compare_memory") { compare(args) } }
         return 5
     }
 
-    private fun parseHexBytes(hex: String): Pair<ByteArray, BooleanArray> {
-        val tokens = hex.trim().split(Regex("\\s+"))
-        val bytes = ByteArray(tokens.size)
-        val wildcards = BooleanArray(tokens.size)
-        for ((i, tok) in tokens.withIndex()) {
-            val clean = tok.removePrefix("0x")
-            if (clean == "??" || clean == "?") {
-                wildcards[i] = true
-                bytes[i] = 0
-            } else {
-                val b = clean.toInt(16)
-                bytes[i] = b.toByte()
-            }
-        }
-        return bytes to wildcards
-    }
-
-    private fun registerScanMemoryRegion(server: Server) {
-        server.addTool(
-            name = "scan_memory_region",
-            description = """
-                Purpose: Linear byte-pattern search within a single mapped memory region. Validates the region is mapped before scanning. Pattern syntax: space-separated hex bytes; `??` or `?` for wildcards (e.g. "DE AD BE EF" or "12 ?? 34 ??").
-                || Returns: JSON envelope with: addr (region start), size, pattern, matches (count), items[]. Each match: addr (absolute hex), offset_in_region.
-                || Inputs: `address` (required hex string; base-relative by default, prefix abs:), `size` (required int - bytes to scan, hard max 16777216 = 16MB per call), `pattern` (required string - hex with optional wildcards), `limit` (optional int, default 100, max 10000).
-                || Use cases: "I found this magic constant in memory - where else does it appear?", "Scan a region for a specific 8-byte struct header pattern".
-                || Related tools: scan_for_value (typed scan), xref_pointer_to (pointer scan), read_memory (read at a hit).
-                || Pitfalls: Address must be mapped - call validate_memory first if uncertain. Scans are O(N) per call; 16MB takes ~50ms. Wildcards are byte-level only (no nibble wildcards). No SIMD optimization - for very large scans, narrow the address range.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("address") { put("type", "string"); put("description", "Region start (hex, base-rel default or abs: prefix)") }
-                    putJsonObject("size") { put("type", "integer"); put("description", "Region size in bytes (max 16777216)") }
-                    putJsonObject("pattern") { put("type", "string"); put("description", "Hex pattern with optional ?? wildcards") }
-                    putJsonObject("limit") { put("type", "integer"); put("description", "Max matches (default 100, max 10000)") }
-                },
-                required = listOf("address", "size", "pattern"),
-            ),
-        ) { request ->
-            safeJsonCall("scan_memory_region") { _ ->
-                val args = request.arguments ?: throw BadRequest("missing arguments")
-                val rawAddr = args["address"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'address'")
-                val size = args["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: throw BadRequest("missing/invalid 'size'")
-                if (size <= 0 || size > 16_777_216L) throw BadRequest("size must be 1..16777216")
-                val pattern = args["pattern"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'pattern'")
-                val limit = (args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 100).coerceIn(1, 10000)
-
-                val addr = MemoryTools.resolveAddress(rawAddr)
-                requireMappedAddress(addr, size, "scan region")
-
-                val (needle, wildcards) = parseHexBytes(pattern)
-                if (needle.isEmpty()) throw BadRequest("empty pattern")
-
-                val seg = MemorySegment.ofAddress(addr).reinterpret(size)
-                val matches = mutableListOf<Long>()
-                val end = size - needle.size + 1
-                var i = 0L
-                while (i < end && matches.size < limit) {
-                    var ok = true
-                    for (j in needle.indices) {
-                        if (wildcards[j]) continue
-                        if (seg.get(ValueLayout.JAVA_BYTE, i + j) != needle[j]) {
-                            ok = false; break
-                        }
-                    }
-                    if (ok) matches.add(addr + i)
-                    i++
-                }
-
-                putHex("addr", addr)
-                put("size", size)
-                put("pattern", pattern)
-                put("matches", matches.size)
-                put("truncated", matches.size == limit)
-                put("items", buildJsonArray {
-                    for (m in matches) {
-                        add(buildJsonObject {
-                            putHex("addr", m)
-                            put("offset_in_region", m - addr)
-                        })
-                    }
-                })
-            }
+    internal fun parsePattern(text: String): IntArray {
+        val tokens = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) throw BadRequest("pattern is empty")
+        return IntArray(tokens.size) { index ->
+            val token = tokens[index]
+            if (token == "??" || token == "?") return@IntArray WILDCARD
+            val digits = token.removePrefix("0x").removePrefix("0X")
+            digits.takeIf { it.length in 1..2 }?.toIntOrNull(16) ?: throw BadRequest("bad pattern byte '$token' at position $index")
         }
     }
 
-    private fun registerScanForValue(server: Server) {
-        server.addTool(
-            name = "scan_for_value",
-            description = """
-                Purpose: Scan a memory region for a typed value (int / long / float). Slot-aligned scan stride matches the value's natural size - int reads at every 4-byte position, long at every 8, etc.
-                || Returns: JSON envelope with: addr (region start), size, type, value, matches, items[] (each {addr, offset_in_region}).
-                || Inputs: `address` (required), `size` (required, max 16777216), `type` (required: int|long|float), `value` (required number - exact match), `limit` (default 100, max 10000), `stride` (optional int - override default per-type stride, e.g. stride=1 for unaligned scan).
-                || Use cases: "Find every int that equals 0xDEADBEEF in this region", "Locate every float == 1.015748 (skybox-transition marker)".
-                || Related tools: scan_memory_region (byte pattern), xref_pointer_to (pointer-equality scan).
-                || Pitfalls: Floats compared with bit-exact equality (no epsilon). Unaligned scans (stride < type size) catch more matches but multiply work. Large regions × small stride can be slow.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("address") { put("type", "string"); put("description", "Region start") }
-                    putJsonObject("size") { put("type", "integer"); put("description", "Region size in bytes") }
-                    putJsonObject("type") { put("type", "string"); put("description", "int | long | float") }
-                    putJsonObject("value") { put("type", "number"); put("description", "Value to match") }
-                    putJsonObject("limit") { put("type", "integer"); put("description", "Max hits (default 100, max 10000)") }
-                    putJsonObject("stride") { put("type", "integer"); put("description", "Scan stride in bytes (default = type size)") }
-                },
-                required = listOf("address", "size", "type", "value"),
-            ),
-        ) { request ->
-            safeJsonCall("scan_for_value") { _ ->
-                val args = request.arguments ?: throw BadRequest("missing arguments")
-                val rawAddr = args["address"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'address'")
-                val size = args["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: throw BadRequest("missing/invalid 'size'")
-                if (size <= 0 || size > 16_777_216L) throw BadRequest("size must be 1..16777216")
-                val type = args["type"]?.jsonPrimitive?.content?.lowercase() ?: throw BadRequest("missing 'type'")
-                val valueStr = args["value"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'value'")
-                val limit = (args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 100).coerceIn(1, 10000)
+    internal fun findPattern(bytes: ByteArray, pattern: IntArray, limit: Int): List<Int> {
+        val hits = ArrayList<Int>()
+        var start = 0
+        while (start + pattern.size <= bytes.size && hits.size < limit) {
+            if (pattern.indices.all { pattern[it] == WILDCARD || pattern[it] == (bytes[start + it].toInt() and 0xFF) }) hits += start
+            start++
+        }
+        return hits
+    }
 
-                val addr = MemoryTools.resolveAddress(rawAddr)
-                requireMappedAddress(addr, size, "scan region")
-                val seg = MemorySegment.ofAddress(addr).reinterpret(size)
+    internal fun findValue(bytes: ByteArray, type: String, valueText: String, stride: Int, limit: Int): List<Int> {
+        if (stride < 1) throw BadRequest("stride must be at least 1")
+        val segment = MemorySegment.ofArray(bytes)
+        val width = widthOf(type)
+        val matches: (Long) -> Boolean = when (type) {
+            "int" -> parse(valueText) { it.toInt() }.let { wanted -> { at -> segment.get(ValueLayout.JAVA_INT_UNALIGNED, at) == wanted } }
+            "long" -> parse(valueText) { it.toLong() }.let { wanted -> { at -> segment.get(ValueLayout.JAVA_LONG_UNALIGNED, at) == wanted } }
+            else -> parse(valueText) { it.toFloat().toRawBits() }.let { wanted ->
+                { at -> segment.get(ValueLayout.JAVA_INT_UNALIGNED, at) == wanted }
+            }
+        }
+        val hits = ArrayList<Int>()
+        var offset = 0
+        while (offset + width <= bytes.size && hits.size < limit) {
+            if (matches(offset.toLong())) hits += offset
+            offset += stride
+        }
+        return hits
+    }
 
-                val (typeSize, stride) = when (type) {
-                    "int" -> 4L to (args["stride"]?.jsonPrimitive?.content?.toLongOrNull() ?: 4L)
-                    "long" -> 8L to (args["stride"]?.jsonPrimitive?.content?.toLongOrNull() ?: 8L)
-                    "float" -> 4L to (args["stride"]?.jsonPrimitive?.content?.toLongOrNull() ?: 4L)
-                    else -> throw BadRequest("type must be int|long|float")
-                }
+    internal fun diff(a: ByteArray, b: ByteArray): List<Diff> = a.indices.filter { a[it] != b[it] }.map { Diff(it, a[it], b[it]) }
 
-                val matches = mutableListOf<Long>()
-                val end = size - typeSize + 1
-                var i = 0L
+    private fun widthOf(type: String): Int = when (type) {
+        "int", "float" -> 4
+        "long" -> 8
+        else -> throw BadRequest("type must be int, long or float")
+    }
 
-                when (type) {
-                    "int" -> {
-                        val want = valueStr.toInt()
-                        while (i < end && matches.size < limit) {
-                            if (seg.get(ValueLayout.JAVA_INT, i) == want) matches.add(addr + i)
-                            i += stride
-                        }
-                    }
-                    "long" -> {
-                        val want = valueStr.toLong()
-                        while (i < end && matches.size < limit) {
-                            if (seg.get(ValueLayout.JAVA_LONG, i) == want) matches.add(addr + i)
-                            i += stride
-                        }
-                    }
-                    "float" -> {
-                        val want = valueStr.toFloat()
-                        val wantBits = java.lang.Float.floatToRawIntBits(want)
-                        while (i < end && matches.size < limit) {
-                            if (seg.get(ValueLayout.JAVA_INT, i) == wantBits) matches.add(addr + i)
-                            i += stride
-                        }
-                    }
-                }
+    private fun <T> parse(text: String, convert: (String) -> T): T = try {
+        convert(text.trim())
+    } catch (_: NumberFormatException) {
+        throw BadRequest("cannot parse value '$text'")
+    }
 
-                putHex("addr", addr)
-                put("size", size)
-                put("type", type)
-                put("value", valueStr)
-                put("stride", stride)
-                put("matches", matches.size)
-                put("truncated", matches.size == limit)
-                put("items", buildJsonArray {
-                    for (m in matches) {
-                        add(buildJsonObject {
-                            putHex("addr", m)
-                            put("offset_in_region", m - addr)
-                        })
-                    }
-                })
+    private fun region(args: JsonObject?, key: String, max: Int): Pair<Long, Int> {
+        val address = address(args, key)
+        val size = args.int("size") ?: throw BadRequest("missing or non-integer argument 'size'")
+        if (size !in 1..max) throw BadRequest("size must be 1..$max")
+        return address to size
+    }
+
+    private fun address(args: JsonObject?, key: String): Long {
+        val raw = args.requireStr(key)
+        return try {
+            MemoryTools.resolveAddress(raw)
+        } catch (_: NumberFormatException) {
+            throw BadRequest("cannot parse $key '$raw'")
+        }
+    }
+
+    private fun readRegion(address: Long, size: Int, what: String): ByteArray {
+        requireMappedAddress(address, size.toLong(), what)
+        val segment = MemoryTools.copy(address, size.toLong())
+        return segment.toArray(ValueLayout.JAVA_BYTE)
+    }
+
+    private fun limit(args: JsonObject?, default: Int = DEFAULT_LIMIT): Int = (args.int("limit") ?: default).coerceIn(1, MAX_LIMIT)
+
+    private fun JsonObjectBuilder.putMatches(base: Long, found: List<Int>, limit: Int) {
+        val hits = found.take(limit)
+        put("matches", hits.size)
+        put("truncated", found.size > limit)
+        putRows("items", hits.map { offset ->
+            buildJsonObject {
+                putHex("addr", base + offset)
+                put("offset_in_region", offset)
+            }
+        })
+    }
+
+    private fun JsonObjectBuilder.scanPattern(args: JsonObject?) {
+        val (address, size) = region(args, "address", MAX_SCAN_BYTES)
+        val patternText = args.requireStr("pattern")
+        val pattern = parsePattern(patternText)
+        val limit = limit(args)
+        val hits = findPattern(readRegion(address, size, "region"), pattern, limit + 1)
+        putHex("addr", address)
+        put("size", size)
+        put("pattern", patternText)
+        putMatches(address, hits, limit)
+    }
+
+    private fun JsonObjectBuilder.scanValue(args: JsonObject?) {
+        val (address, size) = region(args, "address", MAX_SCAN_BYTES)
+        val type = args.requireStr("type").lowercase()
+        val width = widthOf(type)
+        val valueText = args.requireStr("value")
+        val stride = args.int("stride") ?: width
+        val limit = limit(args)
+        if (stride < 1) throw BadRequest("stride must be at least 1")
+        val hits = findValue(readRegion(address, size, "region"), type, valueText, stride, limit + 1)
+        putHex("addr", address)
+        put("size", size)
+        put("type", type)
+        put("value", valueText)
+        put("stride", stride)
+        putMatches(address, hits, limit)
+    }
+
+    private fun JsonObjectBuilder.xref(args: JsonObject?) {
+        val target = address(args, "target")
+        val (address, size) = region(args, "region_address", MAX_SCAN_BYTES)
+        val limit = limit(args)
+        val hits = findValue(readRegion(address, size, "region"), "long", target.toString(), Long.SIZE_BYTES, limit + 1)
+        putHex("target_addr", target)
+        putHex("region_addr", address)
+        put("size", size)
+        putMatches(address, hits, limit)
+    }
+
+    private fun JsonObjectBuilder.dumpStruct(args: JsonObject?) {
+        val address = address(args, "address")
+        val specs = args?.get("fields") as? JsonArray ?: throw BadRequest("missing required argument 'fields'")
+        putHex("addr", address)
+        putRows("fields", specs.mapIndexed { index, element -> readField(address, index, element) })
+    }
+
+    private fun readField(base: Long, index: Int, element: JsonElement): JsonObject {
+        val spec = element as? JsonObject ?: throw BadRequest("field $index must be an object {name, offset, type}")
+        val name = spec.str("name") ?: throw BadRequest("field $index has no name")
+        val offsetText = spec.str("offset") ?: throw BadRequest("field $index has no offset")
+        val type = spec.str("type") ?: throw BadRequest("field $index has no type")
+        val offset = try {
+            MemoryTools.parseNumber(offsetText)
+        } catch (_: NumberFormatException) {
+            throw BadRequest("field $index has a bad offset '$offsetText'")
+        }
+        return buildJsonObject {
+            put("name", name)
+            putHex("offset_hex", offset)
+            put("type", type)
+            try {
+                put("value", MemoryTools.readAt(base + offset, type))
+            } catch (e: Exception) {
+                put("error", e.message ?: e.javaClass.simpleName)
             }
         }
     }
 
-    private fun registerXrefPointerTo(server: Server) {
-        server.addTool(
-            name = "xref_pointer_to",
-            description = """
-                Purpose: Find every 8-byte aligned slot in a region whose value equals a target pointer address. The "who references this object?" tool - useful for finding parent structures that hold a known child pointer.
-                || Returns: JSON envelope with: target_addr, region_addr, size, matches, items[] (each {addr, offset_in_region}).
-                || Inputs: `target` (required hex string - the address you want to find references to; abs: prefix or base-relative), `region_address` (required - where to scan), `size` (required, max 16777216), `limit` (default 100).
-                || Use cases: "Who points at NPC entity 0x... ?", "Find the manager struct that holds this Inventory pointer".
-                || Related tools: scan_for_value (typed scan, more general), read_memory.
-                || Pitfalls: Pointers are stored absolute in this process; the `target` is resolved (base-relative + base addr or abs:) before scanning. False positives are possible - a numeric coincidence could match. Scans 8-byte aligned slots only.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("target") { put("type", "string"); put("description", "Target pointer address") }
-                    putJsonObject("region_address") { put("type", "string"); put("description", "Scan region start") }
-                    putJsonObject("size") { put("type", "integer"); put("description", "Scan region size in bytes") }
-                    putJsonObject("limit") { put("type", "integer"); put("description", "Max matches (default 100, max 10000)") }
-                },
-                required = listOf("target", "region_address", "size"),
-            ),
-        ) { request ->
-            safeJsonCall("xref_pointer_to") { _ ->
-                val args = request.arguments ?: throw BadRequest("missing arguments")
-                val rawTarget = args["target"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'target'")
-                val rawRegion = args["region_address"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'region_address'")
-                val size = args["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: throw BadRequest("missing/invalid 'size'")
-                if (size <= 0 || size > 16_777_216L) throw BadRequest("size must be 1..16777216")
-                val limit = (args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 100).coerceIn(1, 10000)
-
-                val target = MemoryTools.resolveAddress(rawTarget)
-                val region = MemoryTools.resolveAddress(rawRegion)
-                requireMappedAddress(region, size, "scan region")
-                val seg = MemorySegment.ofAddress(region).reinterpret(size)
-
-                val matches = mutableListOf<Long>()
-                val end = size - 8
-                var i = 0L
-                while (i <= end && matches.size < limit) {
-                    if (seg.get(ValueLayout.JAVA_LONG, i) == target) matches.add(region + i)
-                    i += 8
-                }
-
-                putHex("target_addr", target)
-                putHex("region_addr", region)
-                put("size", size)
-                put("matches", matches.size)
-                put("truncated", matches.size == limit)
-                put("items", buildJsonArray {
-                    for (m in matches) {
-                        add(buildJsonObject {
-                            putHex("addr", m)
-                            put("offset_in_region", m - region)
-                        })
-                    }
-                })
+    private fun JsonObjectBuilder.compare(args: JsonObject?) {
+        val a = address(args, "addr_a")
+        val (b, size) = region(args, "addr_b", MAX_COMPARE_BYTES)
+        val limit = limit(args, DEFAULT_DIFF_LIMIT)
+        val diffs = diff(readRegion(a, size, "region a"), readRegion(b, size, "region b"))
+        putHex("addr_a", a)
+        putHex("addr_b", b)
+        put("size", size)
+        put("diff_count", diffs.size)
+        put("identical", diffs.isEmpty())
+        put("truncated", diffs.size > limit)
+        putRows("items", diffs.take(limit).map { diff ->
+            buildJsonObject {
+                put("offset", diff.offset)
+                put("byte_a", byteHex(diff.a))
+                put("byte_b", byteHex(diff.b))
             }
-        }
+        })
     }
 
-    private fun registerDumpStructAt(server: Server) {
-        server.addTool(
-            name = "dump_struct_at",
-            description = """
-                Purpose: Overlay a caller-supplied struct layout on an address and dump every field's value in one call. The agent reads the layout from `client-plugin-engine/src/main/kotlin/com/projectx/game/nxt/Offsets.kt` (no offset registry in the MCP) and passes the field list here as a JSON array.
-                || Returns: JSON envelope with: addr, fields[] (each {name, offset_hex, type, value}). Errors per field are caught and reported inline.
-                || Inputs: `address` (required hex), `fields` (required array of objects, each {name, offset, type}). `offset` accepts hex strings ("0x10") or decimal. `type` is byte|short|int|long|float|double|pointer|string.
-                || Use cases: "Dump every field of OInterfaceComponent at 0x... - I'll pass the layout from Offsets.kt", "Read 10 fields of an NPC struct in one shot rather than 10 read_struct_field calls".
-                || Related tools: read_memory, read_struct_field, validate_memory.
-                || Pitfalls: This is intentionally NOT backed by a meta-registry - pass the layout each call so the source of truth stays in Offsets.kt. Per-field errors don't fail the whole call; they appear inline as `error` in the field entry.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("address") { put("type", "string"); put("description", "Struct base address") }
-                    putJsonObject("fields") { put("type", "array"); put("description", "Array of {name, offset, type} objects") }
-                },
-                required = listOf("address", "fields"),
-            ),
-        ) { request ->
-            safeJsonCall("dump_struct_at") { _ ->
-                val args = request.arguments ?: throw BadRequest("missing arguments")
-                val rawAddr = args["address"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'address'")
-                val fieldsArr = args["fields"]?.jsonArray ?: throw BadRequest("missing 'fields' array")
-                val addr = MemoryTools.resolveAddress(rawAddr)
-                putHex("addr", addr)
-
-                put("fields", buildJsonArray {
-                    for ((idx, fieldEl) in fieldsArr.withIndex()) {
-                        val fo = fieldEl as? JsonObject
-                            ?: throw BadRequest("fields[$idx] must be an object")
-                        val name = fo["name"]?.jsonPrimitive?.content ?: throw BadRequest("fields[$idx].name missing")
-                        val offsetStr = fo["offset"]?.jsonPrimitive?.content ?: throw BadRequest("fields[$idx].offset missing")
-                        val type = fo["type"]?.jsonPrimitive?.content ?: throw BadRequest("fields[$idx].type missing")
-                        val offset = try { MemoryTools.parseNumber(offsetStr) } catch (t: Throwable) { throw BadRequest("fields[$idx].offset parse: ${t.message}") }
-                        val fieldAddr = addr + offset
-                        add(buildJsonObject {
-                            put("name", name)
-                            put("offset_hex", "0x" + offset.toString(16))
-                            put("type", type)
-                            runCatching {
-                                MemoryTools.validateAddress(fieldAddr, MemoryTools.typeSize(type))
-                                val seg = MemorySegment.ofAddress(fieldAddr).reinterpret(MemoryTools.typeSize(type) + 8)
-                                put("value", MemoryTools.readTyped(seg, 0L, type))
-                            }.onFailure { put("error", it.message ?: "read failed") }
-                        })
-                    }
-                })
-            }
-        }
-    }
-
-    private fun registerCompareMemory(server: Server) {
-        server.addTool(
-            name = "compare_memory",
-            description = """
-                Purpose: Byte-by-byte diff of two equally-sized memory regions, returning the offsets that differ. Useful for snapshot diffs (capture before/after of a struct to see what changed).
-                || Returns: JSON envelope with: addr_a, addr_b, size, diff_count, identical, items[] (each {offset, byte_a, byte_b} for the first N differences).
-                || Inputs: `addr_a` (required hex), `addr_b` (required hex), `size` (required int, max 1048576 = 1MB), `limit` (optional int - max diffs reported, default 200, max 10000).
-                || Use cases: "What bytes changed in this entity between ticks?", "Compare two NPC struct snapshots taken before and after an action".
-                || Related tools: read_memory (capture a snapshot), dump_struct_at (interpret bytes as a known layout).
-                || Pitfalls: Both regions must be currently mapped. The tool returns up to `limit` diff sites; if there are more, truncated=true. For struct comparison, prefer comparing field values via dump_struct_at twice for cleaner output.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("addr_a") { put("type", "string"); put("description", "First region start") }
-                    putJsonObject("addr_b") { put("type", "string"); put("description", "Second region start") }
-                    putJsonObject("size") { put("type", "integer"); put("description", "Region size (max 1048576)") }
-                    putJsonObject("limit") { put("type", "integer"); put("description", "Max diffs reported (default 200, max 10000)") }
-                },
-                required = listOf("addr_a", "addr_b", "size"),
-            ),
-        ) { request ->
-            safeJsonCall("compare_memory") { _ ->
-                val args = request.arguments ?: throw BadRequest("missing arguments")
-                val rawA = args["addr_a"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'addr_a'")
-                val rawB = args["addr_b"]?.jsonPrimitive?.content ?: throw BadRequest("missing 'addr_b'")
-                val size = args["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: throw BadRequest("missing/invalid 'size'")
-                if (size <= 0 || size > 1_048_576L) throw BadRequest("size must be 1..1048576")
-                val limit = (args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 200).coerceIn(1, 10000)
-
-                val a = MemoryTools.resolveAddress(rawA)
-                val b = MemoryTools.resolveAddress(rawB)
-                requireMappedAddress(a, size, "region A")
-                requireMappedAddress(b, size, "region B")
-                val segA = MemorySegment.ofAddress(a).reinterpret(size)
-                val segB = MemorySegment.ofAddress(b).reinterpret(size)
-
-                val diffs = mutableListOf<Triple<Long, Byte, Byte>>()
-                var count = 0L
-                var i = 0L
-                while (i < size) {
-                    val ba = segA.get(ValueLayout.JAVA_BYTE, i)
-                    val bb = segB.get(ValueLayout.JAVA_BYTE, i)
-                    if (ba != bb) {
-                        count++
-                        if (diffs.size < limit) diffs.add(Triple(i, ba, bb))
-                    }
-                    i++
-                }
-
-                putHex("addr_a", a)
-                putHex("addr_b", b)
-                put("size", size)
-                put("diff_count", count)
-                put("identical", count == 0L)
-                put("truncated", count > diffs.size)
-                put("items", buildJsonArray {
-                    for ((off, ba, bb) in diffs) {
-                        add(buildJsonObject {
-                            put("offset", off)
-                            put("byte_a", "0x" + (ba.toInt() and 0xFF).toString(16).padStart(2, '0'))
-                            put("byte_b", "0x" + (bb.toInt() and 0xFF).toString(16).padStart(2, '0'))
-                        })
-                    }
-                })
-            }
-        }
-    }
+    private fun byteHex(value: Byte): String = "0x%02x".format(value.toInt() and 0xFF)
 }

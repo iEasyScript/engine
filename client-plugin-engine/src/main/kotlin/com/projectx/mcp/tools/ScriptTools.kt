@@ -1,225 +1,200 @@
 package com.projectx.mcp.tools
 
 import com.projectx.script.ConfigurableScript
+import com.projectx.script.Script
 import com.projectx.script.ScriptConfigStore
 import com.projectx.script.ScriptExecutor
 import com.projectx.script.ScriptMetadata
 import com.projectx.store.RunEnd
 import com.projectx.store.RunReports
 import com.projectx.store.StartRefusal
-import com.projectx.store.StartRefusal.Reason
 import com.projectx.store.StoreNotices
 import io.modelcontextprotocol.kotlin.sdk.server.Server
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
-import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 
-/**
- * GENERIC (keep). Lifecycle control for discovered scripts: list them with their running/runtime state,
- * and start / stop / restart one by name. Lets an agent automate a script and recover it from a stuck
- * state (restart re-instantiates it, reapplying saved config and resetting its state machine) without a
- * client restart. Mutations run on the game tick (via safeJsonCall) so they never race the tick loop.
- */
 object ScriptTools {
+    private const val STORE_WAIT_MS = 10_000L
+    private const val POLL_MS = 100L
+    private const val LOCAL_SUFFIX = "(local)"
+    private const val STORE_SUFFIX = "(store)"
+
+    internal enum class StartVerdict { KEEP_WAITING, START_AGAIN, REFUSED }
+
+    internal data class Candidate<T>(val item: T, val name: String, val className: String, val local: Boolean)
+
+    private class Snapshot(val running: Boolean, val refusal: StartRefusal?)
 
     fun register(server: Server): Int {
-        registerListScripts(server)
-        registerReloadScripts(server)
-        registerStarting(server, "start_script", "Instantiate a discovered script by name, apply its saved config, and activate it. No-op if already running. Waits up to 10 s while the store confirms access or this client claims an instance: \"started\", \"refused: <reason>\" once the store has said no, or \"pending\" while it is still checking (the script then starts by itself).") { start(it) }
-        registerControl(server, "stop_script", "Stop a running script by name (also stops its parallel/child scripts).") { stop(it) }
-        registerStarting(server, "restart_script", "Stop then immediately re-start a script by name - the way to recover a stuck script and pick up fresh config without reinjecting. Waits for the store the way start_script does.") { restart(it) }
+        server.tool(
+            "list_scripts",
+            "Every discovered script with whether it is a local developer build, its version, author, running state and runtime.",
+        ) { safeJsonCall("list_scripts") { listScripts() } }
+        server.tool(
+            "reload_scripts",
+            "Re-scans store installs (~/.projectx/scripts), the developer folder (~/.projectx/scripts/dev) and the classpath " +
+                "without re-injecting. Running scripts keep their old code until restarted: stop, reload, start.",
+        ) { safeJsonCall("reload_scripts") { reloadScripts() } }
+        server.tool(
+            "start_script",
+            "[WRITE] Starts a script by name with its saved settings, waiting up to 10 s while the store confirms access or an " +
+                "instance is claimed. Result: already_running, started, pending or refused: <reason>.",
+            nameSchema(),
+        ) { args -> safeJsonCallAsync("start_script") { start(args, restart = false) } }
+        server.tool(
+            "stop_script",
+            "[WRITE] Stops a running script and its children. Result: stopped or not_running.",
+            nameSchema(),
+        ) { args -> safeJsonCall("stop_script") { stop(args) } }
+        server.tool(
+            "restart_script",
+            "[WRITE] Stops a script and starts a fresh instance so new code and settings take effect, waiting for the store " +
+                "like start_script. Result: restarted, pending or refused: <reason>.",
+            nameSchema(),
+        ) { args -> safeJsonCallAsync("restart_script") { start(args, restart = true) } }
         return 5
     }
 
-    /** "Name (local)" or "Name (store)" picks that copy; a bare name prefers the developer's own local build. */
     fun findMeta(query: String): ScriptMetadata? {
-        val raw = query.trim()
-        val wantLocal = when {
-            raw.endsWith(LOCAL_SUFFIX, ignoreCase = true) -> true
-            raw.endsWith(STORE_SUFFIX, ignoreCase = true) -> false
-            else -> null
+        val candidates = ScriptExecutor.scripts.values.map {
+            Candidate(it, it.name, it.scriptClass.simpleName, ScriptExecutor.isLocal(it.scriptClass))
         }
-        val q = if (wantLocal == null) raw else raw.substringBeforeLast('(').trim()
-        val all = ScriptExecutor.scripts.values
-            .filter { wantLocal == null || ScriptExecutor.isLocal(it.scriptClass) == wantLocal }
-            .sortedByDescending { ScriptExecutor.isLocal(it.scriptClass) }
-        return all.firstOrNull { it.name.equals(q, ignoreCase = true) }
-            ?: all.firstOrNull { it.scriptClass.simpleName.equals(q, ignoreCase = true) }
-            ?: all.firstOrNull { it.name.contains(q, ignoreCase = true) }
+        return matchScript(query, candidates)
     }
 
-    private const val LOCAL_SUFFIX = "(local)"
-    private const val QUEUED = "queued"
-    private const val START_WAIT_MS = 10_000L
-    private const val START_POLL_MS = 100L
-    private const val STORE_SUFFIX = "(store)"
-
-    private fun start(meta: ScriptMetadata): String {
-        if (ScriptExecutor.isScriptRunning(meta.scriptClass)) return "already_running"
-        activateFresh(meta)
-        return if (ScriptExecutor.isScriptRunning(meta.scriptClass)) "started" else QUEUED
+    internal fun <T> matchScript(query: String, candidates: List<Candidate<T>>): T? {
+        var text = query.trim()
+        var wantLocal: Boolean? = null
+        when {
+            text.endsWith(LOCAL_SUFFIX, ignoreCase = true) -> wantLocal = true
+            text.endsWith(STORE_SUFFIX, ignoreCase = true) -> wantLocal = false
+        }
+        if (wantLocal != null) text = text.substringBeforeLast('(').trim()
+        val pool = candidates.filter { wantLocal == null || it.local == wantLocal }.sortedByDescending { it.local }
+        return (
+            pool.firstOrNull { it.name.equals(text, ignoreCase = true) }
+                ?: pool.firstOrNull { it.className.equals(text, ignoreCase = true) }
+                ?: pool.firstOrNull { it.name.contains(text, ignoreCase = true) }
+            )?.item
     }
 
-    private fun activateFresh(meta: ScriptMetadata) {
-        val instance = meta.scriptClass.getDeclaredConstructor().newInstance()
+    internal fun verdict(reason: StartRefusal.Reason): StartVerdict = when (reason) {
+        StartRefusal.Reason.CHECKING, StartRefusal.Reason.INSTANCE_CHECKING -> StartVerdict.KEEP_WAITING
+        StartRefusal.Reason.CONFIRMED, StartRefusal.Reason.INSTANCE_READY -> StartVerdict.START_AGAIN
+        else -> StartVerdict.REFUSED
+    }
+
+    private fun nameSchema() = schema("name") {
+        prop("name", "string", "Display name, simple class name or a substring; suffix (local) or (store) to pick that copy.")
+    }
+
+    private fun requireMeta(args: JsonObject?): ScriptMetadata {
+        val name = args.str("name")?.takeIf { it.isNotBlank() } ?: throw BadRequest("missing required argument 'name'")
+        return onGameTick { findMeta(name) } ?: throw BadRequest("no script matches '$name'")
+    }
+
+    private fun running(meta: ScriptMetadata): Boolean = ScriptExecutor.isScriptRunning(meta.scriptClass)
+
+    private fun runtime(meta: ScriptMetadata): String = ScriptExecutor.getScriptRuntimeFormatted(meta.scriptClass) ?: ""
+
+    private fun startFresh(meta: ScriptMetadata) {
+        val instance: Script = meta.scriptClass.getDeclaredConstructor().newInstance()
         if (instance is ConfigurableScript) ScriptConfigStore.applyTo(instance)
         ScriptExecutor.activate(instance)
     }
 
-    private fun stop(meta: ScriptMetadata): String {
-        val instance = ScriptExecutor.getScriptInstance(meta.scriptClass) ?: return "not_running"
-        RunReports.markStop(meta.scriptClass, RunEnd.MANUAL)
-        instance.stop()
-        return "stopped"
+    private fun JsonObjectBuilder.putOutcome(meta: ScriptMetadata, result: String) {
+        val (isRunning, runtime) = onGameTick { running(meta) to runtime(meta) }
+        put("name", meta.name)
+        put("class", meta.scriptClass.name)
+        put("result", result)
+        put("running", isRunning)
+        put("runtime", runtime)
     }
 
-    private fun restart(meta: ScriptMetadata): String {
-        RunReports.markStop(meta.scriptClass, RunEnd.MANUAL)
-        ScriptExecutor.getScriptInstance(meta.scriptClass)?.stop()
-        activateFresh(meta)
-        return if (ScriptExecutor.isScriptRunning(meta.scriptClass)) "restarted" else QUEUED
+    private fun JsonObjectBuilder.listScripts() {
+        val metas = ScriptExecutor.scripts.values.sortedBy { it.name.lowercase() }
+        putRows("items", metas.map { meta ->
+            buildJsonObject {
+                put("name", meta.name)
+                put("class", meta.scriptClass.name)
+                put("local", ScriptExecutor.isLocal(meta.scriptClass))
+                put("version", meta.version)
+                put("author", meta.author)
+                put("running", running(meta))
+                put("runtime", runtime(meta))
+            }
+        })
     }
 
-    /**
-     * A start the store hasn't cleared yet is queued, not refused: this client claims an instance, or the store
-     * re-checks access, in the background and the script starts once it may. Watches for that off the game thread.
-     */
-    private fun settle(meta: ScriptMetadata, before: StartRefusal?, started: String): String {
-        val deadline = System.currentTimeMillis() + START_WAIT_MS
+    private fun JsonObjectBuilder.reloadScripts() {
+        ScriptExecutor.loadScripts()
+        val metas = ScriptExecutor.scripts.values.sortedBy { it.name.lowercase() }
+        put("count", metas.size)
+        putRows("items", metas.map { meta ->
+            buildJsonObject {
+                put("name", meta.name)
+                put("local", ScriptExecutor.isLocal(meta.scriptClass))
+                put("running", running(meta))
+            }
+        })
+    }
+
+    private fun JsonObjectBuilder.stop(args: JsonObject?) {
+        val meta = requireMeta(args)
+        val result = if (!running(meta)) {
+            "not_running"
+        } else {
+            RunReports.markStop(meta.scriptClass, RunEnd.MANUAL)
+            ScriptExecutor.getScriptInstance(meta.scriptClass)?.stop()
+            "stopped"
+        }
+        putOutcome(meta, result)
+    }
+
+    private fun JsonObjectBuilder.start(args: JsonObject?, restart: Boolean) {
+        val meta = requireMeta(args)
+        val success = if (restart) "restarted" else "started"
+        val first = onGameTick {
+            if (!restart && running(meta)) return@onGameTick "already_running" to null
+            if (restart && running(meta)) {
+                RunReports.markStop(meta.scriptClass, RunEnd.MANUAL)
+                ScriptExecutor.getScriptInstance(meta.scriptClass)?.stop()
+            }
+            val baseline = StoreNotices.refusal
+            startFresh(meta)
+            (if (running(meta)) success else null) to baseline
+        }
+        val result = first.first ?: awaitStore(meta, first.second, success)
+        putOutcome(meta, result)
+    }
+
+    private fun awaitStore(meta: ScriptMetadata, initialRefusal: StartRefusal?, success: String): String {
+        var seen = initialRefusal
         var retried = false
+        val deadline = System.currentTimeMillis() + STORE_WAIT_MS
         while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(START_POLL_MS)
-            if (onGameTick { ScriptExecutor.isScriptRunning(meta.scriptClass) }) return started
-            val notice = StoreNotices.refusal?.takeIf { it !== before && it.script == meta.name } ?: continue
-            when (verdict(notice.reason)) {
-                StartVerdict.KEEP_WAITING -> continue
+            Thread.sleep(POLL_MS)
+            val now = onGameTick { Snapshot(running(meta), StoreNotices.refusal) }
+            if (now.running) return success
+            val refusal = now.refusal
+            if (refusal == null || refusal === seen || !names(refusal, meta)) continue
+            seen = refusal
+            when (verdict(refusal.reason)) {
+                StartVerdict.KEEP_WAITING -> Unit
                 StartVerdict.START_AGAIN -> if (!retried) {
                     retried = true
-                    onGameTick { if (!ScriptExecutor.isScriptRunning(meta.scriptClass)) activateFresh(meta) }
+                    onGameTick { if (!running(meta)) startFresh(meta) }
                 }
-                StartVerdict.REFUSED -> return "refused: ${notice.reason.name.lowercase()}"
+                StartVerdict.REFUSED -> return "refused: ${refusal.reason.name.lowercase()}"
             }
         }
         return "pending"
     }
 
-    private fun registerListScripts(server: Server) {
-        server.addTool(
-            name = "list_scripts",
-            description = "Purpose: Enumerate every discovered @ScriptDescription script with its running state and runtime. || Returns: envelope + items[] {name, class, version, author, running, runtime}. || Inputs: none. || Use cases: 'Is the Dungeoneering Bot running?', 'What scripts can I start?'. || Related: start_script/stop_script/restart_script, script_status.",
-            inputSchema = ToolSchema(properties = buildJsonObject { }, required = emptyList()),
-        ) {
-            safeJsonCall("list_scripts") { _ ->
-                putJsonArray("items") {
-                    for (meta in ScriptExecutor.scripts.values.sortedBy { it.name }) {
-                        val running = ScriptExecutor.isScriptRunning(meta.scriptClass)
-                        addJsonObject {
-                            put("name", meta.name)
-                            put("class", meta.scriptClass.name)
-                            put("local", ScriptExecutor.isLocal(meta.scriptClass))
-                            put("version", meta.version)
-                            put("author", meta.author)
-                            put("running", running)
-                            put("runtime", ScriptExecutor.getScriptRuntimeFormatted(meta.scriptClass) ?: "")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun registerReloadScripts(server: Server) {
-        server.addTool(
-            name = "reload_scripts",
-            description = "Purpose: Re-scan ~/.projectx/scripts/*.jar (store installs), ~/.projectx/scripts/dev (the developer's own local builds) and the project classpath for @ScriptDescription scripts, picking up a freshly-built script jar WITHOUT reinjecting the engine - the MCP equivalent of the ScriptsTab 'Reload scripts' button. A running script keeps its OLD code until restarted, so the hot-reload cycle is stop_script -> reload_scripts -> start_script. || Returns: envelope + {count, items[] {name, running}}. || Inputs: none. || Related: stop_script, start_script, restart_script, list_scripts.",
-            inputSchema = ToolSchema(properties = buildJsonObject { }, required = emptyList()),
-        ) {
-            safeJsonCall("reload_scripts") { _ ->
-                ScriptExecutor.loadScripts()
-                put("count", ScriptExecutor.scripts.size)
-                putJsonArray("items") {
-                    for (meta in ScriptExecutor.scripts.values.sortedBy { it.name }) {
-                        addJsonObject {
-                            put("name", meta.name)
-                            put("local", ScriptExecutor.isLocal(meta.scriptClass))
-                            put("running", ScriptExecutor.isScriptRunning(meta.scriptClass))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    internal enum class StartVerdict { KEEP_WAITING, START_AGAIN, REFUSED }
-
-    /** What a store notice about a queued start means; "start again" is the store saying yes but leaving it to the player. */
-    internal fun verdict(reason: Reason): StartVerdict = when (reason) {
-        Reason.CHECKING, Reason.INSTANCE_CHECKING -> StartVerdict.KEEP_WAITING
-        Reason.CONFIRMED, Reason.INSTANCE_READY -> StartVerdict.START_AGAIN
-        else -> StartVerdict.REFUSED
-    }
-
-    private fun registerStarting(server: Server, tool: String, purpose: String, action: (ScriptMetadata) -> String) {
-        server.addTool(
-            name = tool,
-            description = "Purpose: $purpose || Returns: envelope + {name, class, running, runtime, result}. || Inputs: `name` (required) - the script's display name, simple class name, or a substring. || Related: list_scripts.",
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("name") {
-                        put("type", "string")
-                        put("description", "Script display name, simple class name, or a name substring.")
-                    }
-                },
-                required = listOf("name"),
-            ),
-        ) { request ->
-            safeJsonCallAsync(tool) { _ ->
-                val query = request.arguments?.get("name")?.jsonPrimitive?.content
-                    ?: throw BadRequest("missing 'name'")
-                val meta = onGameTick { findMeta(query) } ?: throw BadRequest("no script matches '$query'")
-                val before = StoreNotices.refusal
-                val first = onGameTick { action(meta) }
-                val result = if (first == QUEUED) settle(meta, before, if (tool == "restart_script") "restarted" else "started") else first
-                put("name", meta.name)
-                put("class", meta.scriptClass.name)
-                put("result", result)
-                onGameTick {
-                    put("running", ScriptExecutor.isScriptRunning(meta.scriptClass))
-                    put("runtime", ScriptExecutor.getScriptRuntimeFormatted(meta.scriptClass) ?: "")
-                }
-            }
-        }
-    }
-
-    private fun registerControl(server: Server, tool: String, purpose: String, action: (ScriptMetadata) -> String) {
-        server.addTool(
-            name = tool,
-            description = "Purpose: $purpose || Returns: envelope + {name, class, running, runtime, result}. || Inputs: `name` (required) - the script's display name, simple class name, or a substring. || Related: list_scripts.",
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("name") {
-                        put("type", "string")
-                        put("description", "Script display name, simple class name, or a name substring.")
-                    }
-                },
-                required = listOf("name"),
-            ),
-        ) { request ->
-            safeJsonCall(tool) { _ ->
-                val query = request.arguments?.get("name")?.jsonPrimitive?.content
-                    ?: throw BadRequest("missing 'name'")
-                val meta = findMeta(query) ?: throw BadRequest("no script matches '$query'")
-                val result = action(meta)
-                put("name", meta.name)
-                put("class", meta.scriptClass.name)
-                put("result", result)
-                put("running", ScriptExecutor.isScriptRunning(meta.scriptClass))
-                put("runtime", ScriptExecutor.getScriptRuntimeFormatted(meta.scriptClass) ?: "")
-            }
-        }
-    }
+    private fun names(refusal: StartRefusal, meta: ScriptMetadata): Boolean =
+        refusal.script.equals(meta.name, ignoreCase = true) || refusal.script == meta.scriptClass.name ||
+            refusal.script.equals(meta.scriptClass.simpleName, ignoreCase = true)
 }

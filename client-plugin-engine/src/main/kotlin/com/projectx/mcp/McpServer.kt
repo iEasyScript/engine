@@ -1,10 +1,9 @@
 package com.projectx.mcp
 
-import com.projectx.mcp.tools.EntityTools
-import com.projectx.mcp.tools.PacketLogTools
 import com.projectx.mcp.tools.ActionTools
 import com.projectx.mcp.tools.ContentTools
 import com.projectx.mcp.tools.Cs2Tools
+import com.projectx.mcp.tools.EntityTools
 import com.projectx.mcp.tools.ExploreTools
 import com.projectx.mcp.tools.GameStateTools
 import com.projectx.mcp.tools.GrandExchangeTools
@@ -13,9 +12,10 @@ import com.projectx.mcp.tools.InventoryTools
 import com.projectx.mcp.tools.LogTools
 import com.projectx.mcp.tools.MemoryTools
 import com.projectx.mcp.tools.MetaTools
-import com.projectx.mcp.tools.ScriptTools
+import com.projectx.mcp.tools.PacketLogTools
 import com.projectx.mcp.tools.PlayerTools
 import com.projectx.mcp.tools.ProjectionTools
+import com.projectx.mcp.tools.ScriptTools
 import com.projectx.mcp.tools.VarTools
 import com.projectx.mcp.tools.WorldTools
 import io.ktor.server.cio.CIO
@@ -26,12 +26,20 @@ import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
 import io.modelcontextprotocol.kotlin.sdk.server.mcp
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
 
+/** The local MCP debug server the overlay switches on and off; agents reach the game through its tools. */
 object McpServer {
-
     const val PORT = 7882
+
+    private const val HOST = "127.0.0.1"
+    private const val THREAD_NAME = "mcp-debug-server"
+    private const val GRACE_MS = 1_000L
+    private const val STOP_TIMEOUT_MS = 5_000L
+    private const val JOIN_TIMEOUT_MS = 6_000L
 
     sealed class State {
         data object Disabled : State() {
@@ -43,7 +51,7 @@ object McpServer {
         }
 
         data class Listening(val port: Int, val toolCount: Int) : State() {
-            override fun toString() = "Listening on 127.0.0.1:$port ($toolCount tools)"
+            override fun toString() = "Listening on $HOST:$port ($toolCount tools)"
         }
 
         data object Stopping : State() {
@@ -60,118 +68,103 @@ object McpServer {
         private set
 
     private val lock = Any()
-    private var ktorEngine: EmbeddedServer<*, *>? = null
+    private var engine: EmbeddedServer<*, *>? = null
     private var serverThread: Thread? = null
+    private var stopped: CountDownLatch? = null
+
+    private val toolSets: List<(Server) -> Int> = listOf(
+        MemoryTools::register, ProjectionTools::register, EntityTools::register, GameStateTools::register,
+        PacketLogTools::register, MetaTools::register, PlayerTools::register, WorldTools::register,
+        InterfaceTools::register, VarTools::register, InventoryTools::register, GrandExchangeTools::register,
+        ContentTools::register, Cs2Tools::register, ActionTools::register, ExploreTools::register,
+        ScriptTools::register, LogTools::register,
+    )
 
     fun start(): Result<Unit> = synchronized(lock) {
-        when (val s = state) {
-            is State.Listening -> return Result.success(Unit)
-            State.Starting, State.Stopping -> return Result.failure(IllegalStateException("transition in progress: $s"))
-            else -> {}
-        }
-        state = State.Starting
-
-        probeBind(PORT)?.let { e ->
-            state = State.Error("port $PORT in use by another client")
-            return Result.failure(e)
-        }
-
-        return try {
-            val server = createServer()
-            val toolCount = lastToolCount
-            val engine = embeddedServer(CIO, host = "127.0.0.1", port = PORT) {
-                mcp { server }
-            }
-            val t = Thread({
-                try {
-                    engine.start(wait = true)
-                } catch (e: Throwable) {
-                    println("[MCP] engine error: ${e.message}")
-                }
-            }, "mcp-debug-server")
-            t.isDaemon = true
-            t.start()
-
-            ktorEngine = engine
-            serverThread = t
-            state = State.Listening(PORT, toolCount)
-            println("[MCP] started on 127.0.0.1:$PORT")
-            Result.success(Unit)
-        } catch (e: Throwable) {
-            state = State.Error("start failed: ${e.message}")
-            Result.failure(e)
+        when (state) {
+            is State.Listening -> Result.success(Unit)
+            State.Starting, State.Stopping -> Result.failure(IllegalStateException("MCP server transition in progress ($state)"))
+            State.Disabled, is State.Error -> launch()
         }
     }
 
     fun stop(): Result<Unit> = synchronized(lock) {
         when (state) {
-            State.Disabled -> return Result.success(Unit)
-            State.Starting, State.Stopping -> return Result.failure(IllegalStateException("transition in progress"))
-            else -> {}
-        }
-        state = State.Stopping
-
-        return try {
-            ktorEngine?.stop(gracePeriodMillis = 1_000L, timeoutMillis = 5_000L)
-            ktorEngine = null
-            serverThread?.join(6_000L)
-            serverThread = null
-            state = State.Disabled
-            println("[MCP] stopped, port $PORT released")
-            Result.success(Unit)
-        } catch (e: Throwable) {
-            state = State.Error("stop failed: ${e.message}")
-            Result.failure(e)
+            State.Disabled -> Result.success(Unit)
+            State.Starting, State.Stopping -> Result.failure(IllegalStateException("MCP server transition in progress ($state)"))
+            is State.Listening, is State.Error -> shutDown()
         }
     }
 
-    private fun probeBind(port: Int): Throwable? = try {
-        ServerSocket().use { ss ->
-            ss.reuseAddress = false
-            ss.bind(InetSocketAddress("127.0.0.1", port))
+    internal fun buildServer(): Server {
+        val server = Server(
+            Implementation(name = "projectx-debug", version = "1.0.0"),
+            ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
+        )
+        toolSets.forEach { it(server) }
+        return server
+    }
+
+    private fun launch(): Result<Unit> {
+        state = State.Starting
+        portInUse()?.let { cause ->
+            state = State.Error("port $PORT in use by another client")
+            return Result.failure(cause)
+        }
+        return try {
+            val server = buildServer()
+            val embedded = embeddedServer(CIO, port = PORT, host = HOST) { mcp { server } }
+            embedded.start(wait = false)
+            engine = embedded
+            val latch = CountDownLatch(1)
+            stopped = latch
+            serverThread = Thread({ awaitShutdown(latch) }, THREAD_NAME).apply {
+                isDaemon = true
+                start()
+            }
+            state = State.Listening(PORT, server.tools.size)
+            println("[MCP] debug server listening on $HOST:$PORT with ${server.tools.size} tools")
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            engine?.runCatching { stop(0, 0) }
+            engine = null
+            state = State.Error("start failed: ${t.message}")
+            Result.failure(t)
+        }
+    }
+
+    private fun awaitShutdown(stopped: CountDownLatch) {
+        try {
+            stopped.await()
+        } catch (_: InterruptedException) {
+        }
+    }
+
+    private fun portInUse(): Exception? = try {
+        ServerSocket().use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress(InetAddress.getByName(HOST), PORT))
         }
         null
-    } catch (e: Throwable) {
+    } catch (e: Exception) {
         e
     }
 
-    @Volatile
-    private var lastToolCount: Int = 0
-
-    private fun createServer(): Server {
-        val server = Server(
-            serverInfo = Implementation(name = "projectx-debug", version = "1.0.0"),
-            options = ServerOptions(
-                capabilities = ServerCapabilities(
-                    tools = ServerCapabilities.Tools(listChanged = false)
-                )
-            )
-        )
-
-        var count = 0
-        count += MemoryTools.register(server)
-        count += ProjectionTools.register(server)
-        count += EntityTools.register(server)
-        count += GameStateTools.register(server)
-        count += PacketLogTools.register(server)
-        count += MetaTools.register(server)
-        count += PlayerTools.register(server)
-        count += WorldTools.register(server)
-        count += InterfaceTools.register(server)
-        count += VarTools.register(server)
-        count += InventoryTools.register(server)
-        count += GrandExchangeTools.register(server)
-        count += ContentTools.register(server)
-        count += Cs2Tools.register(server)
-        count += ActionTools.register(server)
-        count += ExploreTools.register(server)
-        // Generic script-automation tooling - keep.
-        count += ScriptTools.register(server)
-        count += LogTools.register(server)
-        // Dungeoneering-specific debug tooling - REMOVE this line (and DungeonDebugTools.kt) once the
-        // Dungeoneering script work is finished; nothing generic depends on it.
-
-        lastToolCount = count
-        return server
+    private fun shutDown(): Result<Unit> {
+        state = State.Stopping
+        return try {
+            engine?.stop(GRACE_MS, STOP_TIMEOUT_MS)
+            stopped?.countDown()
+            serverThread?.join(JOIN_TIMEOUT_MS)
+            stopped = null
+            engine = null
+            serverThread = null
+            state = State.Disabled
+            println("[MCP] debug server stopped; port $PORT released")
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            state = State.Error("stop failed: ${t.message}")
+            Result.failure(t)
+        }
     }
 }

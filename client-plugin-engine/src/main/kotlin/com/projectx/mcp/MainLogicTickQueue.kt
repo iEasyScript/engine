@@ -2,34 +2,37 @@ package com.projectx.mcp
 
 import java.util.concurrent.ArrayBlockingQueue
 
+/** Work handed to the game thread by the MCP tools; the client main-logic hook runs it once per frame. */
 object MainLogicTickQueue {
     const val CAPACITY = 64
 
     private val queue = ArrayBlockingQueue<Runnable>(CAPACITY)
-    private val onTick = ThreadLocal.withInitial { false }
+    private val draining = ThreadLocal.withInitial { false }
 
-    fun isOnGameThread(): Boolean = onTick.get()
+    fun isOnGameThread(): Boolean = draining.get()
 
     fun enqueue(task: Runnable): Boolean = queue.offer(task)
 
     fun drain() {
-        if (onTick.get()) return
-        onTick.set(true)
+        if (draining.get()) return
+        draining.set(true)
         try {
-            var processed = 0
-            while (processed < CAPACITY) {
-                val task = queue.poll() ?: break
-                try {
-                    task.run()
-                } catch (t: Throwable) {
-                    t.printStackTrace()
-                }
-                processed++
+            repeat(CAPACITY) {
+                val task = queue.poll() ?: return
+                runGuarded(task)
             }
         } finally {
-            onTick.set(false)
+            draining.set(false)
         }
     }
 
     fun pendingCount(): Int = queue.size
+
+    private fun runGuarded(task: Runnable) {
+        try {
+            task.run()
+        } catch (t: Throwable) {
+            t.printStackTrace()
+        }
+    }
 }

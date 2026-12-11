@@ -1,555 +1,358 @@
 package com.projectx.mcp.tools
 
-import world.gregs.voidps.type.Tile
-import world.gregs.voidps.gameval.Gameval
-import com.projectx.game.bootstrap.Bootstrap
-import com.projectx.game.spotAnimName
+import com.projectx.game.nxt.Client
 import com.projectx.game.nxt.ItemStackNode
-import com.projectx.game.nxt.entity.GroundItem
-import com.projectx.game.nxt.entity.ItemStack
-import com.projectx.game.nxt.entity.Projectile
 import com.projectx.game.nxt.entity.SpotAnim
 import com.projectx.game.nxt.entity.location.SceneObject
 import com.projectx.game.nxt.entity.npc.NPC
 import com.projectx.game.nxt.entity.player.Player
+import com.projectx.game.spotAnimName
 import io.modelcontextprotocol.kotlin.sdk.server.Server
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
-import java.lang.foreign.MemorySegment
+import world.gregs.voidps.cache.Cache
+import world.gregs.voidps.gameval.Gameval
+import world.gregs.voidps.type.Tile
 
 object WorldTools {
+    private const val DEFAULT_SCAN_RANGE = 20
+    private const val ANY_ANIMATION = -2
+
+    internal class Entry<T>(val value: T, val addr: Long, val tile: Tile, val id: Int, val name: String?)
+
+    internal data class Page<T>(val items: List<T>, val truncated: Boolean)
 
     fun register(server: Server): Int {
-        registerListNpcs(server)
-        registerListPlayers(server)
-        registerListGroundItems(server)
-        registerListLocations(server)
-        registerListProjectiles(server)
-        registerListSpotAnims(server)
+        server.tool(
+            "list_npcs",
+            "Lists loaded NPCs with addresses and identifying fields; the starting point for \"what NPCs are near me\". " +
+                "Returns count, total (existing NPCs before filtering), truncated and items {addr, addr_rel, server_index, id, " +
+                "type_id, name, tile, animation_id, animation_name, current_hp, max_hp, is_moving, is_interacting, " +
+                "interaction_sid}; verbose adds is_combat_target, graph_node_addr, hidden_menuop_flags, render_anim, render_anim_name.",
+            listSchema {
+                prop("animation_id", "integer", "Exact current animation; -2 means any animation other than -1.")
+                prop("is_moving", "boolean", "Only moving (true) or still (false) NPCs.")
+                prop("is_interacting", "boolean", "Only NPCs interacting with something (true) or not (false).")
+                prop("interaction_sid", "integer", "Only NPCs interacting with this server index, e.g. yours to find who targets you.")
+                prop("hp_min", "integer", "Current health at least this.")
+                prop("hp_max", "integer", "Current health at most this.")
+                prop("hp_below_pct", "integer", "Current health below this percentage of max (NPCs without max health excluded).")
+                prop("combat_target", "boolean", "Only the local player's current combat target.")
+            },
+        ) { args -> safeJsonCall("list_npcs") { listNpcs(args, it) } }
+        server.tool(
+            "list_players",
+            "Lists loaded players, the local player included. Returns count, total, truncated and items {addr, addr_rel, " +
+                "server_index, name, tile, animation_id, animation_name, is_moving, is_interacting, interaction_sid}; " +
+                "verbose adds graph_node_addr, headbars_count. Sort id falls back to addr.",
+            listSchema(),
+        ) { args -> safeJsonCall("list_players") { listPlayers(args, it) } }
+        server.tool(
+            "list_ground_items",
+            "Lists ground item stacks; each holds one or more items. id and name match any item of a stack. Returns count, " +
+                "total, truncated and items {node_addr, stack_addr, tile, items {item_id, item_name, amount, name}}.",
+            listSchema(),
+        ) { args -> safeJsonCall("list_ground_items") { listGroundItems(args, it) } }
+        server.tool(
+            "list_locations",
+            "Lists scenery objects (locs) of the loaded scene near the player; hidden or replaced loc sections are already " +
+                "left out. within_tiles also sets the scan range (default $DEFAULT_SCAN_RANGE). Returns scan_range, count, " +
+                "total, truncated and items {addr, addr_rel, id, name_gameval, type_id, type_name, name, tile, shape, rotation}; " +
+                "verbose adds graph_node_addr.",
+            listSchema(),
+        ) { args -> safeJsonCall("list_locations") { listLocations(args, it) } }
+        server.tool(
+            "list_projectiles",
+            "Lists active projectiles. Returns count, total, truncated and items {addr, addr_rel, id, spotanim_name, " +
+                "locked_to_server_index, tile}.",
+            listSchema(),
+        ) { args -> safeJsonCall("list_projectiles") { listProjectiles(args, it) } }
+        server.tool(
+            "list_spot_anims",
+            "Lists active spot animations (graphics on tiles, NPCs and players). Returns count, total, truncated and items " +
+                "{addr, addr_rel, id, spotanim_name, tile, created_clientcycle, cycles_alive}.",
+            listSchema(),
+        ) { args -> safeJsonCall("list_spot_anims") { listSpotAnims(args, it) } }
         return 6
     }
 
-    private fun localPlayerTile(): Tile? = try {
-        Bootstrap.client.loggedInPlayer.self.tile
-    } catch (_: Throwable) {
+    internal fun passesSpatial(filters: ListFilters, tile: Tile, player: Tile?): Boolean {
+        if (filters.plane != null && filters.plane != tile.plane) return false
+        if (player == null) return true
+        if (filters.withinZone) return tile.plane == player.plane && tile.zoneX == player.zoneX && tile.zoneY == player.zoneY
+        val radius = filters.withinTiles ?: return true
+        return tile.plane == player.plane && tile.withinDistance(player, radius)
+    }
+
+    internal fun <T> page(entries: List<Entry<T>>, filters: ListFilters, player: Tile?): Page<Entry<T>> {
+        val sorted = when (filters.sort) {
+            "distance" -> if (player == null) entries else entries.sortedBy { it.tile.getDistance(player) }
+            "id" -> entries.sortedBy { it.id }
+            "name" -> entries.sortedBy { it.name.orEmpty().lowercase() }
+            else -> entries.sortedBy { it.addr }
+        }
+        val items = sorted.drop(filters.offset).take(filters.limit)
+        return Page(items, filters.offset + items.size < sorted.size)
+    }
+
+    private fun playerTile(client: Client): Tile? = try {
+        client.loggedInPlayer.self.tile
+    } catch (_: Exception) {
         null
     }
 
-    private fun JsonObjectBuilder.putTile(tile: Tile) {
-        put("tile", buildJsonObject {
-            put("x", tile.x)
-            put("y", tile.y)
-            put("plane", tile.plane)
-        })
+    private inline fun <T> collect(source: Iterable<T>, kind: String, warnings: WarningCollector, entry: (T) -> Entry<T>?): List<Entry<T>> =
+        source.mapNotNull {
+            try {
+                entry(it)
+            } catch (e: Exception) {
+                warnings.add("$kind skip: ${e.message}")
+                null
+            }
+        }
+
+    private fun <T> JsonObjectBuilder.emitPage(
+        all: List<Entry<T>>,
+        total: Int,
+        filters: ListFilters,
+        player: Tile?,
+        warnings: WarningCollector,
+        row: JsonObjectBuilder.(Entry<T>) -> Unit,
+    ) {
+        val kept = all.filter { passesSpatial(filters, it.tile, player) }
+        val result = page(kept, filters, player)
+        val rows = result.items.map { entry -> project(buildJsonObject { tryPut(warnings, "row ${hex(entry.addr)}") { row(entry) } }, filters) }
+        put("count", rows.size)
+        put("total", total)
+        put("truncated", result.truncated)
+        putRows("items", rows)
     }
 
-    private fun passesSpatialFilter(filters: ListFilters, tile: Tile, center: Tile?): Boolean {
-        if (filters.plane != null && tile.plane != filters.plane) return false
-        if (filters.withinZone && center != null) {
-            return tile.plane == center.plane && tile.zoneX == center.zoneX && tile.zoneY == center.zoneY
-        }
-        if (filters.withinTiles != null && center != null) {
-            return tile.withinDistance(center, filters.withinTiles)
-        }
-        return true
+    private fun project(row: JsonObject, filters: ListFilters): JsonObject {
+        val keep = filters.fields ?: return row
+        return JsonObject(row.filterKeys { it in keep })
     }
 
-    private fun registerListNpcs(server: Server) {
-        server.addTool(
-            name = "list_npcs",
-            description = """
-                Purpose: Enumerate every NPC currently loaded in the client's NPC manager hash table, returning the heap address of each entity plus identifying fields. Entry-point tool for any "what NPCs are near me / what is X doing" question. Names resolved via NPCType cache.
-                || Returns: JSON envelope with count, total, truncated, items[]. Each item: addr, addr_rel, server_index, id, type_id, name, tile {x, y, plane}, animation_id, current_hp, max_hp, is_moving, is_interacting, interaction_sid. With verbose=true also: combat_target, graph_node_addr, render_model_addr, hidden_menuop_flags.
-                || Inputs: Standard list filters (id, name, within_tiles, within_zone, plane, limit, offset, fields, verbose, sort). `id` matches NPCType.id (typeId fallback to id). `name` is case-insensitive substring on the resolved NPCType name. `within_tiles` is from the local player tile.
-                || Use cases: "What guards are within 10 tiles of me?", "Find any NPC named 'shop'", "Show me NPCs I'm currently fighting", "Get the addr of NPC sid=42 so I can drill into its struct".
-                || Related tools: get_entity_info (per-NPC deep dive), find_closest_npc (action layer), interact_npc (action layer), get_content_type kind=npc id=N (NPCType cache definition), list_players (sibling tool).
-                || Pitfalls: Requires LOGGED_IN. NPCs whose hash slot is empty are skipped silently. typeId == -1 means "use id for cache lookup" (transformation fallback). The manager is keyed by server_index, not by ordinal - do not assume contiguous numbering. Some NPCs may have null name strings during scene loads.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = listSchema {
-                putJsonObject("animation_id") {
-                    put("type", "integer")
-                    put("description", "Match NPCs whose current animationId equals this (e.g. 803). Use -2 to match 'animating at all' (any anim != -1).")
-                }
-                putJsonObject("is_moving") {
-                    put("type", "boolean")
-                    put("description", "Filter to NPCs whose isMoving == this value.")
-                }
-                putJsonObject("is_interacting") {
-                    put("type", "boolean")
-                    put("description", "Filter to NPCs whose isInteracting == this value.")
-                }
-                putJsonObject("interaction_sid") {
-                    put("type", "integer")
-                    put("description", "Match NPCs whose interactionSid equals this. Use the local player's server_index to find who's targeting you.")
-                }
-                putJsonObject("hp_min") {
-                    put("type", "integer")
-                    put("description", "Match NPCs with currentHealth >= this.")
-                }
-                putJsonObject("hp_max") {
-                    put("type", "integer")
-                    put("description", "Match NPCs with currentHealth <= this.")
-                }
-                putJsonObject("hp_below_pct") {
-                    put("type", "integer")
-                    put("description", "Match NPCs whose currentHealth / maxHealth * 100 is below this percent. Skips NPCs with maxHealth <= 0.")
-                }
-                putJsonObject("combat_target") {
-                    put("type", "boolean")
-                    put("description", "If true, only the NPC that is currently the local player's combat target.")
-                }
-            },
-        ) { request ->
-            safeJsonCall("list_npcs") { warnings ->
-                val filters = parseListFilters(request.arguments)
-                val args = request.arguments
-                val animFilter = args?.get("animation_id")?.jsonPrimitive?.content?.toIntOrNull()
-                val isMovingFilter = args?.get("is_moving")?.jsonPrimitive?.content?.toBooleanStrictOrNull()
-                val isInteractingFilter = args?.get("is_interacting")?.jsonPrimitive?.content?.toBooleanStrictOrNull()
-                val interactionSidFilter = args?.get("interaction_sid")?.jsonPrimitive?.content?.toIntOrNull()
-                val hpMin = args?.get("hp_min")?.jsonPrimitive?.content?.toIntOrNull()
-                val hpMax = args?.get("hp_max")?.jsonPrimitive?.content?.toIntOrNull()
-                val hpBelowPct = args?.get("hp_below_pct")?.jsonPrimitive?.content?.toIntOrNull()
-                val combatTargetOnly = args?.get("combat_target")?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
+    private fun JsonObjectBuilder.putEntityTile(tile: Tile) = putTile("tile", tile.x, tile.y, tile.plane)
 
-                val client = requireLoggedIn()
-                val center = localPlayerTile()
-
-                val seq = client.npcManager.asSequence().mapNotNull { seg ->
-                    if (seg.address() == 0L) return@mapNotNull null
-                    runCatching { NPC(seg) }.getOrNull()
-                }
-
-                val matched = mutableListOf<NPC>()
-                var total = 0
-                for (npc in seq) {
-                    runCatching {
-                        if (!npc.exists()) return@runCatching
-                        total++
-                        if (filters.id != null) {
-                            val typeId = if (npc.typeId == -1) npc.id else npc.typeId
-                            if (typeId != filters.id) return@runCatching
-                        }
-                        if (filters.name != null) {
-                            val n = runCatching { npc.name() }.getOrDefault("")
-                            if (!n.contains(filters.name, ignoreCase = true)) return@runCatching
-                        }
-                        val tile = npc.tile
-                        if (!passesSpatialFilter(filters, tile, center)) return@runCatching
-
-                        if (animFilter != null) {
-                            val anim = runCatching { npc.animationId }.getOrDefault(-1)
-                            if (animFilter == -2) {
-                                if (anim == -1) return@runCatching
-                            } else if (anim != animFilter) return@runCatching
-                        }
-                        if (isMovingFilter != null && runCatching { npc.isMoving }.getOrDefault(false) != isMovingFilter) return@runCatching
-                        if (isInteractingFilter != null && runCatching { npc.isInteracting }.getOrDefault(false) != isInteractingFilter) return@runCatching
-                        if (interactionSidFilter != null && runCatching { npc.interactionSid }.getOrDefault(-1) != interactionSidFilter) return@runCatching
-                        if (hpMin != null && runCatching { npc.currentHealth }.getOrDefault(Int.MIN_VALUE) < hpMin) return@runCatching
-                        if (hpMax != null && runCatching { npc.currentHealth }.getOrDefault(Int.MAX_VALUE) > hpMax) return@runCatching
-                        if (hpBelowPct != null) {
-                            val cur = runCatching { npc.currentHealth }.getOrDefault(-1)
-                            val max = runCatching { npc.maxHealth }.getOrDefault(0)
-                            if (max <= 0) return@runCatching
-                            if (cur * 100 >= max * hpBelowPct) return@runCatching
-                        }
-                        if (combatTargetOnly && !runCatching { npc.isCombatTarget }.getOrDefault(false)) return@runCatching
-
-                        matched.add(npc)
-                    }.onFailure { warnings.add("npc skip: ${it.message}") }
-                }
-
-                val sorted = when (filters.sort) {
-                    "distance" -> if (center != null) matched.sortedBy { it.tile.getDistance(center) } else matched
-                    "id" -> matched.sortedBy { it.id }
-                    "name" -> matched.sortedBy { runCatching { it.name() }.getOrDefault("") }
-                    else -> matched.sortedBy { it.ptr.address() }
-                }
-                val window = sorted.drop(filters.offset).take(filters.limit)
-
-                put("count", window.size)
-                put("total", total)
-                put("truncated", sorted.size > window.size + filters.offset)
-
-                put("items", buildJsonArray {
-                    for (npc in window) {
-                        add(buildJsonObject {
-                            putAddr(npc.ptr.address())
-                            put("server_index", npc.serverIndex)
-                            put("id", npc.id)
-                            put("type_id", npc.typeId)
-                            runCatching { put("name", npc.name()) }
-                            runCatching { putTile(npc.tile) }
-                            runCatching {
-                                val a = npc.animationId
-                                put("animation_id", a)
-                                put("animation_name", Gameval.seq(a) ?: "")
-                            }
-                            runCatching {
-                                put("current_hp", npc.currentHealth)
-                                put("max_hp", npc.maxHealth)
-                            }
-                            runCatching { put("is_moving", npc.isMoving) }
-                            runCatching { put("is_interacting", npc.isInteracting) }
-                            runCatching { put("interaction_sid", npc.interactionSid) }
-                            if (filters.verbose) {
-                                runCatching { put("is_combat_target", npc.isCombatTarget) }
-                                runCatching { putPtrField("graph_node", npc.graphNode.ptr.address()) }
-                                runCatching { put("hidden_menuop_flags", npc.hiddenMenuOpFlags) }
-                                runCatching {
-                                    val ra = npc.renderAnim
-                                    put("render_anim", ra)
-                                    put("render_anim_name", Gameval.seq(ra) ?: "")
-                                }
-                            }
-                        })
-                    }
-                })
+    private fun JsonObjectBuilder.listNpcs(args: JsonObject?, warnings: WarningCollector) {
+        val client = requireLoggedIn()
+        val filters = parseListFilters(args)
+        val player = playerTile(client)
+        val lp = client.loggedInPlayer
+        val targetIndex = runCatching { lp.targetIndex }.getOrDefault(-1)
+        val existing = client.npcManager.indices.mapNotNull { index -> npcAt(client, index) }
+        val extra = NpcFilters(args, targetIndex)
+        val entries = collect(existing, "npc", warnings) { npc ->
+            val typeId = npc.typeId
+            val matchId = if (typeId == -1) npc.id else typeId
+            val name = npc.name()
+            if (filters.id != null && filters.id != matchId) return@collect null
+            if (!filters.matchesName(name)) return@collect null
+            if (!extra.accepts(npc)) return@collect null
+            Entry(npc, npc.ptr.address(), npc.tile, npc.id, name)
+        }
+        emitPage(entries, existing.size, filters, player, warnings) { entry ->
+            val npc = entry.value
+            putAddr(entry.addr)
+            put("server_index", npc.serverIndex)
+            put("id", npc.id)
+            put("type_id", npc.typeId)
+            put("name", entry.name)
+            putEntityTile(entry.tile)
+            val animation = npc.animationId
+            put("animation_id", animation)
+            put("animation_name", Gameval.seq(animation) ?: "")
+            put("current_hp", npc.currentHealth)
+            put("max_hp", npc.maxHealth)
+            put("is_moving", npc.isMoving)
+            put("is_interacting", npc.isInteracting)
+            put("interaction_sid", npc.interactionSid)
+            if (filters.verbose) {
+                put("is_combat_target", npc.serverIndex == targetIndex)
+                putPtrField("graph_node", npc.graphNode.ptr.address())
+                put("hidden_menuop_flags", npc.hiddenMenuOpFlags)
+                val renderAnim = npc.renderAnim
+                put("render_anim", renderAnim)
+                put("render_anim_name", Gameval.seq(renderAnim) ?: "")
             }
         }
     }
 
-    private fun registerListPlayers(server: Server) {
-        server.addTool(
-            name = "list_players",
-            description = """
-                Purpose: Enumerate every player currently loaded in the client's player manager vector, returning the heap address and identifying fields per player. Includes the local player by default.
-                || Returns: JSON envelope with count, total, truncated, items[]. Each item: addr, addr_rel, server_index, name, tile {x, y, plane}, animation_id, is_moving, is_interacting, interaction_sid. With verbose=true also: graph_node_addr, headbars_count.
-                || Inputs: Standard list filters. `name` matches the EastlString name field. `within_tiles` from the local player. Player at vector index 0 is always empty and skipped.
-                || Use cases: "Who's nearby?", "Find the player named 'Foo'", "Are any players fighting me?".
-                || Related tools: list_npcs (sibling), get_local_player (local-player snapshot), get_entity_info (deep dive - note: currently NPC-only; this is read with read_memory if needed).
-                || Pitfalls: Requires LOGGED_IN. Players who have just deregistered may show with stale names; check is_moving and target_index to gauge liveness. The vector is sparse.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = listSchema(),
-        ) { request ->
-            safeJsonCall("list_players") { warnings ->
-                val filters = parseListFilters(request.arguments)
-                val client = requireLoggedIn()
-                val center = localPlayerTile()
+    private fun npcAt(client: Client, index: Int): NPC? {
+        if (index <= 0) return null
+        val pointer = client.npcManager[index] ?: return null
+        if (pointer.address() == 0L) return null
+        return NPC(pointer).takeIf { it.exists() }
+    }
 
-                val matched = mutableListOf<Player>()
-                var total = 0
-                for (seg in client.playerManager) {
-                    if (seg.address() == 0L || seg == MemorySegment.NULL) continue
-                    runCatching {
-                        val p = Player(seg)
-                        total++
-                        if (filters.name != null) {
-                            val n = runCatching { p.name }.getOrDefault("")
-                            if (!n.contains(filters.name, ignoreCase = true)) return@runCatching
-                        }
-                        val tile = p.tile
-                        if (!passesSpatialFilter(filters, tile, center)) return@runCatching
-                        matched.add(p)
-                    }.onFailure { warnings.add("player skip: ${it.message}") }
-                }
+    private class NpcFilters(args: JsonObject?, private val targetIndex: Int) {
+        private val animation = args.int("animation_id")
+        private val moving = args.bool("is_moving")
+        private val interacting = args.bool("is_interacting")
+        private val interactionSid = args.int("interaction_sid")
+        private val hpMin = args.int("hp_min")
+        private val hpMax = args.int("hp_max")
+        private val hpBelowPct = args.int("hp_below_pct")
+        private val combatTarget = args.bool("combat_target") == true
 
-                val sorted = when (filters.sort) {
-                    "distance" -> if (center != null) matched.sortedBy { it.tile.getDistance(center) } else matched
-                    "name" -> matched.sortedBy { runCatching { it.name }.getOrDefault("") }
-                    else -> matched.sortedBy { it.ptr.address() }
-                }
-                val window = sorted.drop(filters.offset).take(filters.limit)
+        fun accepts(npc: NPC): Boolean =
+            check(animation) { wanted -> npc.animationId.let { if (wanted == ANY_ANIMATION) it != -1 else it == wanted } } &&
+                check(moving) { npc.isMoving == it } &&
+                check(interacting) { npc.isInteracting == it } &&
+                check(interactionSid) { npc.interactionSid == it } &&
+                check(hpMin) { npc.currentHealth >= it } &&
+                check(hpMax) { npc.currentHealth <= it } &&
+                check(hpBelowPct) { pct -> npc.maxHealth > 0 && npc.currentHealth * 100L < npc.maxHealth.toLong() * pct } &&
+                (!combatTarget || npc.serverIndex == targetIndex)
 
-                put("count", window.size)
-                put("total", total)
-                put("truncated", sorted.size > window.size + filters.offset)
+        private inline fun <T> check(wanted: T?, test: (T) -> Boolean): Boolean = wanted == null || try {
+            test(wanted)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
-                put("items", buildJsonArray {
-                    for (p in window) {
-                        add(buildJsonObject {
-                            putAddr(p.ptr.address())
-                            runCatching { put("server_index", p.serverIndex) }
-                            runCatching { put("name", p.name) }
-                            runCatching { putTile(p.tile) }
-                            runCatching {
-                                val a = p.animationId
-                                put("animation_id", a)
-                                put("animation_name", Gameval.seq(a) ?: "")
-                            }
-                            runCatching { put("is_moving", p.isMoving) }
-                            runCatching { put("is_interacting", p.isInteracting) }
-                            runCatching { put("interaction_sid", p.interactionSid) }
-                            if (filters.verbose) {
-                                runCatching { putPtrField("graph_node", p.graphNode.ptr.address()) }
-                                runCatching { put("headbars_count", p.headbars.size) }
-                            }
-                        })
-                    }
-                })
+    private fun JsonObjectBuilder.listPlayers(args: JsonObject?, warnings: WarningCollector) {
+        val client = requireLoggedIn()
+        val filters = parseListFilters(args)
+        val player = playerTile(client)
+        val all = client.playerManager.filter { it.address() != 0L }.map(::Player)
+        val entries = collect(all, "player", warnings) { other ->
+            val name = other.name
+            if (!filters.matchesName(name)) return@collect null
+            Entry(other, other.ptr.address(), other.tile, other.serverIndex, name)
+        }
+        val byAddressForId = if (filters.sort == "id") filters.copy(sort = "addr") else filters
+        emitPage(entries, all.size, byAddressForId, player, warnings) { entry ->
+            val other = entry.value
+            putAddr(entry.addr)
+            put("server_index", other.serverIndex)
+            put("name", entry.name)
+            putEntityTile(entry.tile)
+            val animation = other.animationId
+            put("animation_id", animation)
+            put("animation_name", Gameval.seq(animation) ?: "")
+            put("is_moving", other.isMoving)
+            put("is_interacting", other.interactionSid != -1)
+            put("interaction_sid", other.interactionSid)
+            if (filters.verbose) {
+                putPtrField("graph_node", other.graphNode.ptr.address())
+                put("headbars_count", other.hitmarksAndHeadbars?.headbars?.size ?: 0)
             }
         }
     }
 
-    private fun registerListGroundItems(server: Server) {
-        server.addTool(
-            name = "list_ground_items",
-            description = """
-                Purpose: Enumerate every ground item stack in the client's ItemStackList red-black tree. Each stack node holds one or more GroundItem entries (item_id + amount). Reports the heap address of each ItemStackNode and ItemStack.
-                || Returns: JSON envelope with count, total, truncated, items[]. Each item: node_addr (the RB-tree node), stack_addr (ItemStack), tile {x, y, plane}, items[] (per-slot {item_id, amount, name}).
-                || Inputs: Standard list filters. `id` filters by item_id (any ground item in the stack matching). `name` matches ItemType.name (resolved via cache).
-                || Use cases: "What's on the floor at my tile?", "Is the rare drop I'm waiting for visible?", "Are there any prized loot items in the 8x8 zone?".
-                || Related tools: get_content_type kind=item id=N (ItemType cache definition), interact_ground_item (action layer to pick up).
-                || Pitfalls: Requires LOGGED_IN. Items the player can't see (private drops belonging to others) are not in this list. The RB-tree iteration is read-only; safe to enumerate during a tick.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = listSchema(),
-        ) { request ->
-            safeJsonCall("list_ground_items") { warnings ->
-                val filters = parseListFilters(request.arguments)
-                val client = requireLoggedIn()
-                val center = localPlayerTile()
-
-                data class StackRow(val node: ItemStackNode, val stack: ItemStack, val items: List<GroundItem>)
-
-                val rows = mutableListOf<StackRow>()
-                var total = 0
-                for (nodeSeg in client.itemStackList) {
-                    runCatching {
-                        val node = ItemStackNode(nodeSeg)
-                        val stack = node.itemStack
-                        val groundItems = stack.groundItems
-                        total++
-                        val tile = node.tile
-                        if (!passesSpatialFilter(filters, tile, center)) return@runCatching
-                        if (filters.id != null && groundItems.none { gi -> gi.id == filters.id }) return@runCatching
-                        if (filters.name != null) {
-                            val needle = filters.name
-                            val anyMatch = groundItems.any { gi ->
-                                runCatching { gi.name.contains(needle, ignoreCase = true) }.getOrDefault(false)
-                            }
-                            if (!anyMatch) return@runCatching
-                        }
-                        rows.add(StackRow(node, stack, groundItems))
-                    }.onFailure { warnings.add("ground item skip: ${it.message}") }
+    private fun JsonObjectBuilder.listGroundItems(args: JsonObject?, warnings: WarningCollector) {
+        val client = requireLoggedIn()
+        val filters = parseListFilters(args)
+        val player = playerTile(client)
+        val nodes = client.itemStackList.toList()
+        val entries = collect(nodes.map(::ItemStackNode), "ground item", warnings) { node ->
+            val items = node.itemStack.groundItems
+            if (filters.id != null && items.none { it.id == filters.id }) return@collect null
+            if (filters.name != null && items.none { filters.matchesName(cacheName(it.id)) }) return@collect null
+            Entry(node, node.ptr.address(), node.tile, items.firstOrNull()?.id ?: -1, items.firstOrNull()?.let { cacheName(it.id) })
+        }
+        val byAddress = if (filters.sort == "distance") filters else filters.copy(sort = "addr")
+        emitPage(entries, nodes.size, byAddress, player, warnings) { entry ->
+            val stack = entry.value.itemStack
+            putPtrField("node", entry.addr)
+            putPtrField("stack", stack.ptr.address())
+            putEntityTile(entry.tile)
+            putRows("items", stack.groundItems.map { item ->
+                buildJsonObject {
+                    put("item_id", item.id)
+                    put("item_name", Gameval.obj(item.id) ?: "")
+                    put("amount", item.amount)
+                    cacheName(item.id)?.let { put("name", it) }
                 }
-
-                val sorted = when (filters.sort) {
-                    "distance" -> if (center != null) rows.sortedBy { it.node.tile.getDistance(center) } else rows
-                    else -> rows.sortedBy { it.node.ptr.address() }
-                }
-                val window = sorted.drop(filters.offset).take(filters.limit)
-
-                put("count", window.size)
-                put("total", total)
-                put("truncated", sorted.size > window.size + filters.offset)
-
-                put("items", buildJsonArray {
-                    for (row in window) {
-                        add(buildJsonObject {
-                            putPtrField("node", row.node.ptr.address())
-                            putPtrField("stack", row.stack.ptr.address())
-                            putTile(row.node.tile)
-                            put("items", buildJsonArray {
-                                for (gi in row.items) {
-                                    add(buildJsonObject {
-                                        put("item_id", gi.id)
-                                        put("item_name", Gameval.obj(gi.id) ?: "")
-                                        put("amount", gi.amount)
-                                        runCatching { put("name", gi.name) }
-                                    })
-                                }
-                            })
-                        })
-                    }
-                })
-            }
+            })
         }
     }
 
-    private fun registerListLocations(server: Server) {
-        server.addTool(
-            name = "list_locations",
-            description = """
-                Purpose: Enumerate scenery / location objects (interactables and decorations) currently in the loaded scene around the local player. Uses SceneManager.getAllObjectsWithinRange; hidden/replaced loc sections (e.g. a chopped tree under its stump) and multi-locs whose keying varbit/varp transforms them to the hidden slot are filtered out at the source, and exact-pointer duplicates removed.
-                || Returns: JSON envelope with count, total, truncated, items[]. Each item: addr (SceneObject memPointer), id (base loc, the multi-loc itself for transforming locs), type_id (id after multi-loc transform resolution), tile {x, y, plane}, shape (ObjectShape name), rotation, name (from ObjectType cache, resolved through the transform).
-                || Inputs: Standard list filters. `id` filters by content id, matching either the base id or the transform-resolved id. `name` matches resolved ObjectType.name. `within_tiles` controls the scan radius (default 20 if neither within_tiles nor within_zone supplied - explicitly passing within_tiles=N changes that). Without LOGGED_IN you get an empty list.
-                || Use cases: "What's the closest tree to me?", "Are there any banks within 12 tiles?", "Find all 'Door' objects on this plane".
-                || Related tools: get_content_type kind=obj id=N (ObjectType / LocType cache), find_closest_object (action layer), interact_object (action layer).
-                || Pitfalls: Requires LOGGED_IN. SceneObjects are an interface (SceneObject) covering Location and CombinedLocationSection - the memPointer is the underlying struct address. Hidden/replaced sections are dropped at the source; only exact-pointer duplicates are de-duped (distinct objects on the same tile are all kept). Default radius is 20 if no filter is given.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = listSchema(),
-        ) { request ->
-            safeJsonCall("list_locations") { warnings ->
-                val filters = parseListFilters(request.arguments)
-                val client = requireLoggedIn()
-                val center = localPlayerTile() ?: throw EngineState("no local player tile")
-                val range = filters.withinTiles ?: 20
+    private fun cacheName(id: Int): String? = try {
+        Cache.obj(id)?.name
+    } catch (_: Exception) {
+        null
+    }
 
-                val all: List<SceneObject> = try {
-                    client.sceneManager.getAllObjectsWithinRange(center, range)
-                } catch (t: Throwable) {
-                    throw EngineState("scene scan failed: ${t.message}")
-                }
+    private fun JsonObjectBuilder.listLocations(args: JsonObject?, warnings: WarningCollector) {
+        val client = requireLoggedIn()
+        val filters = parseListFilters(args)
+        val player = playerTile(client) ?: throw EngineState("no local player tile")
+        val range = filters.withinTiles ?: DEFAULT_SCAN_RANGE
+        val scanned = try {
+            client.sceneManager.getAllObjectsWithinRange(player, range)
+        } catch (e: Exception) {
+            throw EngineState("scene scan failed: ${e.message}")
+        }
+        val entries = collect(scanned, "loc", warnings) { loc ->
+            val name = loc.name()
+            if (filters.id != null && filters.id != loc.visibleTypeId && filters.id != loc.id) return@collect null
+            if (!filters.matchesName(name)) return@collect null
+            Entry(loc, loc.memPointer.address(), loc.tile, loc.id, name)
+        }
+        put("scan_range", range)
+        emitPage(entries, scanned.size, filters, player, warnings) { entry -> putLocation(entry.value, filters.verbose) }
+    }
 
-                val filtered = all.filter { obj ->
-                    runCatching {
-                        if (filters.id != null && obj.visibleTypeId != filters.id && obj.id != filters.id) return@filter false
-                        if (filters.name != null) {
-                            val n = runCatching { obj.name() }.getOrDefault("")
-                            if (!n.contains(filters.name, ignoreCase = true)) return@filter false
-                        }
-                        if (!passesSpatialFilter(filters, obj.tile, center)) return@filter false
-                        true
-                    }.getOrElse {
-                        warnings.add("location skip: ${it.message}")
-                        false
-                    }
-                }
+    private fun JsonObjectBuilder.putLocation(loc: SceneObject, verbose: Boolean) {
+        putAddr(loc.memPointer.address())
+        put("id", loc.id)
+        put("name_gameval", Gameval.loc(loc.id) ?: "")
+        val typeId = loc.visibleTypeId
+        put("type_id", typeId)
+        put("type_name", Gameval.loc(typeId) ?: "")
+        put("name", loc.name())
+        putEntityTile(loc.tile)
+        put("shape", loc.shape.name)
+        put("rotation", loc.rotation.toInt())
+        if (verbose) put("graph_node_addr", fmtAddr(loc.graphNode?.ptr?.address() ?: 0L))
+    }
 
-                val sorted = when (filters.sort) {
-                    "distance" -> filtered.sortedBy { it.tile.getDistance(center) }
-                    "id" -> filtered.sortedBy { it.id }
-                    "name" -> filtered.sortedBy { runCatching { it.name() }.getOrDefault("") }
-                    else -> filtered.sortedBy { it.memPointer.address() }
-                }
-                val window = sorted.drop(filters.offset).take(filters.limit)
-
-                put("count", window.size)
-                put("total", all.size)
-                put("truncated", sorted.size > window.size + filters.offset)
-                put("scan_range", range)
-
-                put("items", buildJsonArray {
-                    for (obj in window) {
-                        add(buildJsonObject {
-                            putAddr(obj.memPointer.address())
-                            put("id", obj.id)
-                            put("name_gameval", Gameval.loc(obj.id) ?: "")
-                            put("type_id", obj.visibleTypeId)
-                            put("type_name", Gameval.loc(obj.visibleTypeId) ?: "")
-                            runCatching { put("name", obj.name()) }
-                            putTile(obj.tile)
-                            runCatching { put("shape", obj.shape.name) }
-                            runCatching { put("rotation", obj.rotation.toInt()) }
-                            if (filters.verbose) {
-                                runCatching {
-                                    val gn = obj.graphNode
-                                    putPtrField("graph_node", gn?.ptr?.address() ?: 0L)
-                                }
-                            }
-                        })
-                    }
-                })
-            }
+    private fun JsonObjectBuilder.listProjectiles(args: JsonObject?, warnings: WarningCollector) {
+        val client = requireLoggedIn()
+        val filters = parseListFilters(args)
+        val player = playerTile(client)
+        val all = client.projectileList.toList()
+        val entries = collect(all, "projectile", warnings) { projectile ->
+            if (filters.id != null && filters.id != projectile.id) return@collect null
+            Entry(projectile, projectile.ptr.address(), projectile.tile, projectile.id, null)
+        }
+        emitPage(entries, all.size, filters.withoutNameSort(), player, warnings) { entry ->
+            val projectile = entry.value
+            putAddr(entry.addr)
+            put("id", projectile.id)
+            put("spotanim_name", spotAnimName(projectile.id) ?: "")
+            put("locked_to_server_index", projectile.lockedToServerIndex)
+            putEntityTile(entry.tile)
         }
     }
 
-    private fun registerListProjectiles(server: Server) {
-        server.addTool(
-            name = "list_projectiles",
-            description = """
-                Purpose: Enumerate every active projectile in the client's ProjectileList (EastlFixedPool). Useful for combat scripts and visual-effect debugging.
-                || Returns: JSON envelope with count, total, truncated, items[]. Each item: addr, id, locked_to_server_index (-1 if free), tile {x, y, plane}.
-                || Inputs: Standard list filters. `id` filters by projectile id. `within_tiles` from the local player.
-                || Use cases: "Is there an incoming attack on me?", "What spell graphic is flying at the boss?".
-                || Related tools: list_spot_anims (graphic effects), get_local_player.
-                || Pitfalls: Requires LOGGED_IN. Projectiles are short-lived (often single-tick), so consecutive calls may return different sets. There is no cache type reader for ProjAnimType yet (Phase 7 deferred).
-            """.trimIndent().replace("\n", " "),
-            inputSchema = listSchema(),
-        ) { request ->
-            safeJsonCall("list_projectiles") { warnings ->
-                val filters = parseListFilters(request.arguments)
-                val client = requireLoggedIn()
-                val center = localPlayerTile()
-
-                val matched = mutableListOf<Projectile>()
-                var total = 0
-                for (p in client.projectileList) {
-                    runCatching {
-                        total++
-                        if (filters.id != null && p.id != filters.id) return@runCatching
-                        val tile = p.tile
-                        if (!passesSpatialFilter(filters, tile, center)) return@runCatching
-                        matched.add(p)
-                    }.onFailure { warnings.add("projectile skip: ${it.message}") }
-                }
-
-                val sorted = when (filters.sort) {
-                    "distance" -> if (center != null) matched.sortedBy { it.tile.getDistance(center) } else matched
-                    "id" -> matched.sortedBy { it.id }
-                    else -> matched.sortedBy { it.ptr.address() }
-                }
-                val window = sorted.drop(filters.offset).take(filters.limit)
-
-                put("count", window.size)
-                put("total", total)
-                put("truncated", sorted.size > window.size + filters.offset)
-
-                put("items", buildJsonArray {
-                    for (p in window) {
-                        add(buildJsonObject {
-                            putAddr(p.ptr.address())
-                            put("id", p.id)
-                            put("spotanim_name", spotAnimName(p.id) ?: "")
-                            put("locked_to_server_index", p.lockedToServerIndex)
-                            runCatching { putTile(p.tile) }
-                        })
-                    }
-                })
-            }
+    private fun JsonObjectBuilder.listSpotAnims(args: JsonObject?, warnings: WarningCollector) {
+        val client = requireLoggedIn()
+        val filters = parseListFilters(args)
+        val player = playerTile(client)
+        val cycle = client.clientCycle
+        val all = client.spotAnimManager.map(::SpotAnim)
+        val entries = collect(all, "spot anim", warnings) { anim ->
+            if (filters.id != null && filters.id != anim.id) return@collect null
+            Entry(anim, anim.ptr.address(), anim.tile, anim.id, null)
+        }
+        emitPage(entries, all.size, filters.withoutNameSort(), player, warnings) { entry ->
+            val anim = entry.value
+            putAddr(entry.addr)
+            put("id", anim.id)
+            put("spotanim_name", spotAnimName(anim.id) ?: "")
+            putEntityTile(entry.tile)
+            val created = anim.createdClientcycle
+            put("created_clientcycle", created)
+            put("cycles_alive", cycle - created)
         }
     }
 
-    private fun registerListSpotAnims(server: Server) {
-        server.addTool(
-            name = "list_spot_anims",
-            description = """
-                Purpose: Enumerate every active SpotAnim (graphic effect) in the SpotAnimManager linked list. Includes animations attached to tiles, NPCs, and players.
-                || Returns: JSON envelope with count, total, truncated, items[]. Each item: addr, id, tile {x, y, plane}, created_clientcycle, cycles_alive.
-                || Inputs: Standard list filters. `id` filters by spotanim id. `within_tiles` from the local player.
-                || Use cases: "Is the AoE warning effect on the ground?", "Did my ability fire its graphic?", "What graphics are around me right now?".
-                || Related tools: list_projectiles (projectile graphics), get_local_player.
-                || Pitfalls: Requires LOGGED_IN. There is no SpotAnimType cache reader yet (Phase 7 deferred) - names cannot be resolved client-side. cycles_alive uses clientCycle - createdClientcycle; large negative values indicate counter wrap or unset.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = listSchema(),
-        ) { request ->
-            safeJsonCall("list_spot_anims") { warnings ->
-                val filters = parseListFilters(request.arguments)
-                val client = requireLoggedIn()
-                val center = localPlayerTile()
-
-                val matched = mutableListOf<SpotAnim>()
-                var total = 0
-                for (seg in client.spotAnimManager) {
-                    runCatching {
-                        val sa = SpotAnim(seg)
-                        total++
-                        if (filters.id != null && sa.id != filters.id) return@runCatching
-                        val tile = sa.tile
-                        if (!passesSpatialFilter(filters, tile, center)) return@runCatching
-                        matched.add(sa)
-                    }.onFailure { warnings.add("spotanim skip: ${it.message}") }
-                }
-
-                val sorted = when (filters.sort) {
-                    "distance" -> if (center != null) matched.sortedBy { it.tile.getDistance(center) } else matched
-                    "id" -> matched.sortedBy { it.id }
-                    else -> matched.sortedBy { it.ptr.address() }
-                }
-                val window = sorted.drop(filters.offset).take(filters.limit)
-
-                put("count", window.size)
-                put("total", total)
-                put("truncated", sorted.size > window.size + filters.offset)
-
-                put("items", buildJsonArray {
-                    for (sa in window) {
-                        add(buildJsonObject {
-                            putAddr(sa.ptr.address())
-                            put("id", sa.id)
-                            put("spotanim_name", spotAnimName(sa.id) ?: "")
-                            runCatching { putTile(sa.tile) }
-                            put("created_clientcycle", sa.createdClientcycle)
-                            put("cycles_alive", sa.cyclesAlive)
-                        })
-                    }
-                })
-            }
-        }
-    }
+    private fun ListFilters.withoutNameSort(): ListFilters = if (sort == "name") copy(sort = "addr") else this
 }

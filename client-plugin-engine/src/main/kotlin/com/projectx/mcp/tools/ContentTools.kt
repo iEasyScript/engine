@@ -1,264 +1,209 @@
 package com.projectx.mcp.tools
 
 import io.modelcontextprotocol.kotlin.sdk.server.Server
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import world.gregs.voidps.cache.Cache
+import java.util.IdentityHashMap
+import kotlin.reflect.KProperty1
 import kotlin.reflect.KVisibility
-import kotlin.reflect.full.declaredMemberProperties
-import kotlin.reflect.jvm.isAccessible
+import kotlin.reflect.full.memberProperties
 
 object ContentTools {
+    private const val MAX_DEPTH = 8
+
+    internal class Kind(val lookup: (Int) -> Any?, val count: (() -> Int)?)
+
+    internal val KINDS: Map<String, Kind> = mapOf(
+        "npc" to Kind(Cache::npc) { Cache.npcs.size },
+        "item" to Kind(Cache::obj) { Cache.objs.size },
+        "obj" to Kind(Cache::loc) { Cache.locs.size },
+        "loc" to Kind(Cache::loc) { Cache.locs.size },
+        "enum" to Kind(Cache::enum) { Cache.enums.size },
+        "struct" to Kind(Cache::struct) { Cache.structs.size },
+        "param" to Kind(Cache::param) { Cache.params.size },
+        "varbit" to Kind(Cache::varbit) { Cache.varbits.size },
+        "seq" to Kind(Cache::seq) { Cache.animations.size },
+        "bas" to Kind(Cache::bas) { Cache.bas.size },
+        "inv" to Kind(Cache::inv) { Cache.invs.size },
+        "quest" to Kind(Cache::quest) { Cache.quests.size },
+        "varp" to Kind(Cache::varPlayer) { Cache.varPlayers.size },
+        "varc" to Kind(Cache::varc) { Cache.varcs.size },
+        "varnpc" to Kind(Cache::varNpc) { Cache.varNpcs.size },
+        "varclan" to Kind(Cache::varClan) { Cache.varClans.size },
+        "varclansetting" to Kind(Cache::varClanSetting) { Cache.varClanSettings.size },
+        "vargroup" to Kind(Cache::varGroup) { Cache.varGroups.size },
+        "achievement" to Kind(Cache::achievement) { Cache.achievements.size },
+        "dbrow" to Kind(Cache::dbRow, null),
+        "dbtable" to Kind(Cache::dbTable, null),
+        "dbtableindex" to Kind(Cache::dbTableIndex) { Cache.dbTableIndexes.size },
+    )
 
     fun register(server: Server): Int {
-        registerGetContentType(server)
-        registerListContentType(server)
+        server.tool(
+            "get_content_type",
+            "Decodes any cache-defined content type by kind and id: ${KINDS.keys.joinToString(", ")}. Returns kind, id and " +
+                "fields (every public property; default-valued ones dropped unless verbose).",
+            schema("kind", "id") {
+                prop("kind", "string", "Content kind, case-insensitive.")
+                prop("id", "integer", "Content id.")
+                prop("verbose", "boolean", "Keep default-valued fields (null, 0, -1, false, empty).")
+            },
+        ) { args -> safeJsonCall("get_content_type") { getContent(args) } }
+        server.tool(
+            "list_content_type",
+            "Scans one content kind by id, starting at offset (a start id, not a row count), with an optional name filter. " +
+                "dbrow and dbtable cannot be scanned. Returns kind, max_id, count, scanned, truncated and items {id, name} " +
+                "or, verbose, {id, fields}.",
+            listSchema { prop("kind", "string", "Content kind, case-insensitive (required).") },
+        ) { args -> safeJsonCallAsync("list_content_type") { listContent(args) } }
         return 2
     }
 
-    private fun reflectToJson(obj: Any, verbose: Boolean): JsonObject = buildJsonObject {
-        val cls = obj::class
-        for (prop in cls.declaredMemberProperties) {
-            if (prop.visibility != KVisibility.PUBLIC) continue
-            runCatching {
-                prop.isAccessible = true
-                val value = prop.getter.call(obj)
-                val element = valueToJson(value, verbose)
-                if (!verbose && isDefaultLike(element)) return@runCatching
-                put(prop.name, element)
-            }
-        }
-    }
+    internal fun kindOf(raw: String): Kind = KINDS[raw.lowercase()] ?: throw BadRequest("unknown kind '$raw'; known: ${KINDS.keys.joinToString(", ")}")
 
-    private fun isDefaultLike(e: JsonElement): Boolean = when (e) {
-        is JsonNull -> true
-        is JsonPrimitive -> e.content == "0" || e.content == "-1" || e.content == "0.0" || e.content == "false" || e.content == ""
-        is JsonArray -> e.isEmpty()
-        is JsonObject -> e.isEmpty()
-    }
-
-    private fun valueToJson(v: Any?, verbose: Boolean): JsonElement = when (v) {
-        null -> JsonNull
-        is Number -> JsonPrimitive(v)
-        is Boolean -> JsonPrimitive(v)
-        is String -> JsonPrimitive(v)
-        is ByteArray -> JsonPrimitive("ByteArray(${v.size})")
-        is IntArray -> buildJsonArray { for (i in v) add(JsonPrimitive(i)) }
-        is ShortArray -> buildJsonArray { for (i in v) add(JsonPrimitive(i.toInt())) }
-        is LongArray -> buildJsonArray { for (i in v) add(JsonPrimitive(i)) }
-        is FloatArray -> buildJsonArray { for (i in v) add(JsonPrimitive(i)) }
-        is DoubleArray -> buildJsonArray { for (i in v) add(JsonPrimitive(i)) }
-        is BooleanArray -> buildJsonArray { for (i in v) add(JsonPrimitive(i)) }
-        is Array<*> -> buildJsonArray { for (e in v) add(valueToJson(e, verbose)) }
-        is List<*> -> buildJsonArray { for (e in v) add(valueToJson(e, verbose)) }
-        is Set<*> -> buildJsonArray { for (e in v) add(valueToJson(e, verbose)) }
-        is Map<*, *> -> buildJsonObject {
-            for ((k, vv) in v) {
-                if (k == null) continue
-                put(k.toString(), valueToJson(vv, verbose))
-            }
-        }
-        is Enum<*> -> JsonPrimitive(v.name)
-        else -> {
-            runCatching { reflectToJson(v, verbose) }
-                .getOrElse { JsonPrimitive("(unserializable ${v.javaClass.simpleName})") }
-        }
-    }
-
-    private fun lookupKotlinType(kind: String, id: Int): Any? = try {
-        when (kind.lowercase()) {
-            "npc" -> Cache.npc(id)
-            "item" -> Cache.obj(id)
-            "obj", "loc" -> Cache.loc(id)
-            "enum" -> Cache.enum(id)
-            "struct" -> Cache.struct(id)
-            "param" -> Cache.param(id)
-            "varbit" -> Cache.varbit(id)
-            "seq" -> Cache.seq(id)
-            "bas" -> Cache.bas(id)
-            "inv" -> Cache.inv(id)
-            "quest" -> Cache.quest(id)
-            "varp" -> Cache.varPlayer(id)
-            "varc" -> Cache.varc(id)
-            "varnpc" -> Cache.varNpc(id)
-            "varclan" -> Cache.varClan(id)
-            "varclansetting" -> Cache.varClanSetting(id)
-            "vargroup" -> Cache.varGroup(id)
-            "achievement" -> Cache.achievement(id)
-            "dbrow" -> Cache.dbRow(id)
-            "dbtable" -> Cache.dbTable(id)
-            "dbtableindex" -> Cache.dbTableIndex(id)
-            else -> null
-        }
-    } catch (_: Throwable) {
+    private fun lookup(kind: Kind, id: Int): Any? = try {
+        kind.lookup(id)
+    } catch (_: Exception) {
         null
     }
 
-    private val CONTENT_KINDS = setOf(
-        "npc", "item", "obj", "loc", "enum", "struct", "param", "varbit", "varp", "varc",
-        "varnpc", "varclan", "varclansetting", "vargroup", "seq", "bas", "inv", "quest",
-        "achievement", "dbrow", "dbtable", "dbtableindex",
-    )
+    private fun JsonObjectBuilder.getContent(args: JsonObject?) {
+        val kindName = args.requireStr("kind")
+        val id = args.requireInt("id")
+        val decoded = lookup(kindOf(kindName), id) ?: throw EngineState("cache has no ${kindName.lowercase()} $id")
+        put("kind", kindName.lowercase())
+        put("id", id)
+        put("fields", reflect(decoded, args.bool("verbose") ?: false))
+    }
 
-    private fun registerGetContentType(server: Server) {
-        server.addTool(
-            name = "get_content_type",
-            description = """
-                Purpose: Unified lookup of any cache-defined content type, decoded straight from the cache by the :core decoders - NPC, item (obj-type), location/object (loc-type), enum, struct, param, every var domain (varbit, varp, varc, varnpc, varclan, varclansetting, vargroup), seq, bas, inv, quest, achievement, dbrow, dbtable, dbtableindex.
-                || Returns: JSON envelope with: kind, id, fields (every decoded field, reflected off the type; default/empty fields trimmed unless verbose).
-                || Inputs: `kind` (required string, one of npc|item|obj|loc|enum|struct|param|varbit|varp|varc|varnpc|varclan|varclansetting|vargroup|seq|bas|inv|quest|achievement|dbrow|dbtable|dbtableindex). `id` (required int). `verbose` (optional bool, default false) - include default/empty fields.
-                || Use cases: "What does NPC type 0 look like (Hans)?", "List the option names on object id 1816 (a door)?", "Decode a varbit's base+bits", "Look up a struct's params by id".
-                || Related tools: list_content_type (range scan), get_varbit (live decoded value).
-                || Pitfalls: An id the cache does not define reports `engine_state`. The cache returns "default" types (id=0 fields) for unknown ids on some kinds - check `id` in the response.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = ToolSchema(
-                properties = buildJsonObject {
-                    putJsonObject("kind") {
-                        put("type", "string")
-                        put("description", "Content kind (npc, item, obj|loc, enum, struct, param, varbit, seq, bas, inv, quest, varp, dbrow, achievement)")
-                    }
-                    putJsonObject("id") {
-                        put("type", "integer")
-                        put("description", "Content id")
-                    }
-                    putJsonObject("verbose") {
-                        put("type", "boolean")
-                        put("description", "If true, include default/empty fields")
-                    }
-                },
-                required = listOf("kind", "id"),
-            ),
-        ) { request ->
-            safeJsonCall("get_content_type") { warnings ->
-                val args = request.arguments ?: throw BadRequest("missing arguments")
-                val kind = args["kind"]?.jsonPrimitive?.content?.lowercase()
-                    ?: throw BadRequest("missing 'kind'")
-                val id = args["id"]?.jsonPrimitive?.content?.toIntOrNull()
-                    ?: throw BadRequest("missing/invalid 'id'")
-                val verbose = args["verbose"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
-
-                put("kind", kind)
-                put("id", id)
-
-                if (kind !in CONTENT_KINDS) throw BadRequest("unknown kind '$kind'")
-                val obj = lookupKotlinType(kind, id) ?: throw EngineState("cache has no $kind $id")
-                put("fields", reflectToJson(obj, verbose))
+    private fun JsonObjectBuilder.listContent(args: JsonObject?) {
+        val kindName = args.requireStr("kind")
+        val kind = kindOf(kindName)
+        val filters = parseListFilters(args)
+        val maxId = maxId(kindName.lowercase(), kind)
+        val rows = ArrayList<JsonObject>()
+        var scanned = 0
+        var id = filters.offset
+        while (id <= maxId && rows.size < filters.limit) {
+            val decoded = lookup(kind, id)
+            if (decoded != null) {
+                scanned++
+                if (matches(decoded, id, filters)) rows += row(decoded, id, filters.verbose)
             }
+            id++
+        }
+        put("kind", kindName.lowercase())
+        put("max_id", maxId)
+        put("count", rows.size)
+        put("scanned", scanned)
+        put("truncated", rows.size == filters.limit && id <= maxId)
+        putRows("items", rows)
+    }
+
+    private fun maxId(name: String, kind: Kind): Int {
+        val count = kind.count ?: throw EngineState("$name cannot be scanned: the cache has no whole list of it")
+        return try {
+            count() - 1
+        } catch (e: Exception) {
+            throw EngineState("cannot size $name: ${e.message}")
         }
     }
 
-    private fun registerListContentType(server: Server) {
-        server.addTool(
-            name = "list_content_type",
-            description = """
-                Purpose: Scan a content kind by id range or substring filter, iterating the decoder's max-id range and running each id through the lookup.
-                || Returns: JSON envelope with kind, count, total, truncated, items[]. Each item: id + a compact summary (name when available, top-level fields trimmed). Use get_content_type for full detail.
-                || Inputs: `kind` (required string). Standard list filters: `id` (exact filter - usually pointless here, but supported), `name` (substring on the resolved name when present), `limit` (default 50, hard max 500), `offset`, `verbose` (every field instead of a summary).
-                || Use cases: "Find every NPC with 'goblin' in the name", "List items 1000..1100", "Scan all varbits in domain PLAYER".
-                || Related tools: get_content_type (full detail), find_cs2_callers (Phase 4 - who reads this content id from CS2).
-                || Pitfalls: Scanning calls `get(id)` for every id up to maxId; that's slow for large content sets. The first call after engine start cold-loads the decoder cache. Kinds without an eager whole-array decoder (param, inv, quest, dbrow, dbtable) report no max_id and cannot be scanned - use get_content_type.
-            """.trimIndent().replace("\n", " "),
-            inputSchema = listSchema {
-                putJsonObject("kind") {
-                    put("type", "string")
-                    put("description", "Content kind")
-                }
-            },
-        ) { request ->
-            safeJsonCall("list_content_type") { warnings ->
-                val args = request.arguments ?: throw BadRequest("missing arguments")
-                val kind = args["kind"]?.jsonPrimitive?.content?.lowercase()
-                    ?: throw BadRequest("missing 'kind'")
-                val filters = parseListFilters(args)
+    private fun matches(decoded: Any, id: Int, filters: ListFilters): Boolean {
+        if (filters.id != null && filters.id != id) return false
+        if (filters.name == null) return true
+        return filters.matchesName(nameOf(decoded))
+    }
 
-                put("kind", kind)
-
-                if (kind in CONTENT_KINDS) {
-                    val maxId = parserMaxId(kind)
-                    if (maxId < 0) throw EngineState("could not determine maxId for kind=$kind")
-                    put("max_id", maxId)
-
-                    val rows = mutableListOf<Pair<Int, Any>>()
-                    val startId = filters.offset
-                    val limit = filters.limit
-                    var scanned = 0
-                    for (i in startId..maxId) {
-                        if (rows.size >= limit) break
-                        runCatching {
-                            val obj = lookupKotlinType(kind, i) ?: return@runCatching
-                            scanned++
-                            if (filters.id != null && i != filters.id) return@runCatching
-                            if (filters.name != null) {
-                                val name = (obj::class.declaredMemberProperties.firstOrNull { it.name == "name" }
-                                    ?.also { it.isAccessible = true }
-                                    ?.getter?.call(obj) as? String)
-                                if (name == null || !name.contains(filters.name, ignoreCase = true)) return@runCatching
-                            }
-                            rows.add(i to obj)
-                        }
-                    }
-                    put("count", rows.size)
-                    put("scanned", scanned)
-                    put("truncated", rows.size == limit)
-                    put("items", buildJsonArray {
-                        for ((id, obj) in rows) {
-                            add(buildJsonObject {
-                                put("id", id)
-                                if (filters.verbose) {
-                                    put("fields", reflectToJson(obj, true))
-                                } else {
-                                    val name = (obj::class.declaredMemberProperties.firstOrNull { it.name == "name" }
-                                        ?.also { it.isAccessible = true }
-                                        ?.getter?.call(obj) as? String)
-                                    if (name != null) put("name", name)
-                                }
-                            })
-                        }
-                    })
-                } else {
-                    throw BadRequest("unknown kind '$kind'")
-                }
-            }
+    private fun row(decoded: Any, id: Int, verbose: Boolean): JsonObject = buildJsonObject {
+        put("id", id)
+        if (verbose) {
+            put("fields", reflect(decoded, verbose = true))
+        } else {
+            nameOf(decoded)?.let { put("name", it) }
         }
     }
 
-    // param/inv/quest have no eager whole-array decoder in :core, so a full id scan
-    // (and therefore list_content_type) isn't available for them; get_content_type
-    // still resolves a single id via the per-id accessors.
-    private fun parserMaxId(kind: String): Int = try {
-        when (kind.lowercase()) {
-            "npc" -> Cache.npcs.size - 1
-            "item" -> Cache.objs.size - 1
-            "obj", "loc" -> Cache.locs.size - 1
-            "enum" -> Cache.enums.size - 1
-            "struct" -> Cache.structs.size - 1
-            "varbit" -> Cache.varbits.size - 1
-            "seq" -> Cache.animations.size - 1
-            "bas" -> Cache.bas.size - 1
-            "param" -> Cache.params.size - 1
-            "inv" -> Cache.invs.size - 1
-            "quest" -> Cache.quests.size - 1
-            "varp" -> Cache.varPlayers.size - 1
-            "varc" -> Cache.varcs.size - 1
-            "varnpc" -> Cache.varNpcs.size - 1
-            "varclan" -> Cache.varClans.size - 1
-            "varclansetting" -> Cache.varClanSettings.size - 1
-            "vargroup" -> Cache.varGroups.size - 1
-            "achievement" -> Cache.achievements.size - 1
-            "dbtableindex" -> Cache.dbTableIndexes.size - 1
-            else -> -1
-        }
+    internal fun nameOf(decoded: Any): String? =
+        publicProperties(decoded).firstOrNull { it.name == "name" }?.let { runCatching { it.getter.call(decoded) }.getOrNull() as? String }
+
+    internal fun reflect(value: Any, verbose: Boolean): JsonElement = Reflector(verbose).element(value, 0)
+
+    private fun publicProperties(value: Any): List<KProperty1<out Any, *>> = try {
+        value::class.memberProperties.filter { it.visibility == KVisibility.PUBLIC }
     } catch (_: Throwable) {
-        -1
+        emptyList()
+    }
+
+    private class Reflector(private val verbose: Boolean) {
+        private val path = IdentityHashMap<Any, Unit>()
+
+        fun element(value: Any?, depth: Int): JsonElement = when (value) {
+            null -> JsonNull
+            is Number -> JsonPrimitive(value)
+            is Boolean -> JsonPrimitive(value)
+            is String -> JsonPrimitive(value)
+            is Char -> JsonPrimitive(value.toString())
+            is Enum<*> -> JsonPrimitive(value.name)
+            is ByteArray -> JsonPrimitive("ByteArray(${value.size})")
+            is ShortArray -> array(value.toList(), depth)
+            is IntArray -> array(value.toList(), depth)
+            is LongArray -> array(value.toList(), depth)
+            is FloatArray -> array(value.toList(), depth)
+            is DoubleArray -> array(value.toList(), depth)
+            is BooleanArray -> array(value.toList(), depth)
+            is CharArray -> array(value.toList(), depth)
+            is Array<*> -> array(value.toList(), depth)
+            is Collection<*> -> array(value, depth)
+            is Map<*, *> -> nested(value, depth) { map(value, depth) }
+            else -> nested(value, depth) { obj(value, depth) }
+        }
+
+        private fun array(values: Iterable<*>, depth: Int) = JsonArray(values.map { element(it, depth + 1) })
+
+        private fun map(value: Map<*, *>, depth: Int) = JsonObject(
+            value.entries.filter { it.key != null }.associate { it.key.toString() to element(it.value, depth + 1) },
+        )
+
+        private fun obj(value: Any, depth: Int): JsonElement {
+            val properties = publicProperties(value)
+            if (properties.isEmpty()) return JsonPrimitive("(unserializable ${value.javaClass.simpleName})")
+            val fields = LinkedHashMap<String, JsonElement>()
+            for (property in properties) {
+                val read = try {
+                    property.getter.call(value)
+                } catch (_: Throwable) {
+                    continue
+                }
+                val json = element(read, depth + 1)
+                if (verbose || !isDefault(json)) fields[property.name] = json
+            }
+            return JsonObject(fields)
+        }
+
+        private inline fun nested(value: Any, depth: Int, build: () -> JsonElement): JsonElement {
+            if (depth >= MAX_DEPTH || path.containsKey(value)) return JsonPrimitive("(unserializable ${value.javaClass.simpleName})")
+            path[value] = Unit
+            try {
+                return build()
+            } finally {
+                path.remove(value)
+            }
+        }
+    }
+
+    internal fun isDefault(json: JsonElement): Boolean = when (json) {
+        is JsonNull -> true
+        is JsonArray -> json.isEmpty()
+        is JsonObject -> json.isEmpty()
+        is JsonPrimitive -> json.isString && json.content.isEmpty() ||
+            !json.isString && json.content in setOf("0", "-1", "0.0", "false")
     }
 }

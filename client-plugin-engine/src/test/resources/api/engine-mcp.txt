@@ -1,0 +1,225 @@
+[mcp.MainLogicTickQueue]
+  static field INSTANCE  Lcom/projectx/mcp/MainLogicTickQueue;
+  static field $stable  I
+  static field CAPACITY  I
+  isOnGameThread  ()Z
+  enqueue  (Ljava/lang/Runnable;)Z
+  drain  ()V
+  pendingCount  ()I
+[mcp.McpServer]
+  static field INSTANCE  Lcom/projectx/mcp/McpServer;
+  static field $stable  I
+  static field PORT  I
+  getState  ()Lcom/projectx/mcp/McpServer$State;
+  start-d1pmJ48  ()Ljava/lang/Object;
+  stop-d1pmJ48  ()Ljava/lang/Object;
+[mcp.McpServer$State]
+  static field $stable  I
+  <init>  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[mcp.McpServer$State$Disabled]
+  static field INSTANCE  Lcom/projectx/mcp/McpServer$State$Disabled;
+  static field $stable  I
+  toString  ()Ljava/lang/String;
+  hashCode  ()I
+  equals  (Ljava/lang/Object;)Z
+[mcp.McpServer$State$Starting]
+  static field INSTANCE  Lcom/projectx/mcp/McpServer$State$Starting;
+  static field $stable  I
+  toString  ()Ljava/lang/String;
+  hashCode  ()I
+  equals  (Ljava/lang/Object;)Z
+[mcp.McpServer$State$Stopping]
+  static field INSTANCE  Lcom/projectx/mcp/McpServer$State$Stopping;
+  static field $stable  I
+  toString  ()Ljava/lang/String;
+  hashCode  ()I
+  equals  (Ljava/lang/Object;)Z
+[mcp.McpServer$State$Listening]
+  static field $stable  I
+  <init>  (II)V
+  getPort  ()I
+  getToolCount  ()I
+  component1  ()I
+  component2  ()I
+  copy  (II)Lcom/projectx/mcp/McpServer$State$Listening;
+  static copy$default  (Lcom/projectx/mcp/McpServer$State$Listening;IIILjava/lang/Object;)Lcom/projectx/mcp/McpServer$State$Listening;
+  toString  ()Ljava/lang/String;
+  hashCode  ()I
+  equals  (Ljava/lang/Object;)Z
+[mcp.McpServer$State$Error]
+  static field $stable  I
+  <init>  (Ljava/lang/String;)V
+  getMessage  ()Ljava/lang/String;
+  component1  ()Ljava/lang/String;
+  copy  (Ljava/lang/String;)Lcom/projectx/mcp/McpServer$State$Error;
+  static copy$default  (Lcom/projectx/mcp/McpServer$State$Error;Ljava/lang/String;ILjava/lang/Object;)Lcom/projectx/mcp/McpServer$State$Error;
+  toString  ()Ljava/lang/String;
+  hashCode  ()I
+  equals  (Ljava/lang/Object;)Z
+[mcp.tools.CommonKt]
+  static getJSON_PRETTY  ()Lkotlinx/serialization/json/Json;
+  static getJSON_PRETTY$annotations  ()V
+  static onGameTick  (JLkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+  static onGameTick$default  (JLkotlin/jvm/functions/Function0;ILjava/lang/Object;)Ljava/lang/Object;
+  static fmtAddr  (J)Lkotlinx/serialization/json/JsonElement;
+  static fmtAddrRel  (J)Lkotlinx/serialization/json/JsonElement;
+  static putAddr  (Lkotlinx/serialization/json/JsonObjectBuilder;J)V
+  static putPtrField  (Lkotlinx/serialization/json/JsonObjectBuilder;Ljava/lang/String;J)V
+  static putHex  (Lkotlinx/serialization/json/JsonObjectBuilder;Ljava/lang/String;J)V
+  static jsonResult  (Lkotlinx/serialization/json/JsonObject;)Lio/modelcontextprotocol/kotlin/sdk/types/CallToolResult;
+  static mainStateName  (I)Ljava/lang/String;
+  static safeJsonCall  (Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lio/modelcontextprotocol/kotlin/sdk/types/CallToolResult;
+  static safeJsonCallAsync  (Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lio/modelcontextprotocol/kotlin/sdk/types/CallToolResult;
+  static requireLoggedIn  ()Lcom/projectx/game/nxt/Client;
+  static requireMappedAddress  (JJLjava/lang/String;)V
+  static parseListFilters  (Lkotlinx/serialization/json/JsonObject;)Lcom/projectx/mcp/tools/ListFilters;
+  static listSchema  (Lkotlin/jvm/functions/Function1;)Lio/modelcontextprotocol/kotlin/sdk/types/ToolSchema;
+  static listSchema$default  (Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lio/modelcontextprotocol/kotlin/sdk/types/ToolSchema;
+[mcp.tools.BadRequest]
+  static field $stable  I
+  <init>  (Ljava/lang/String;)V
+[mcp.tools.EngineState]
+  static field $stable  I
+  <init>  (Ljava/lang/String;Ljava/lang/String;)V
+  <init>  (Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  getMainStateName  ()Ljava/lang/String;
+[mcp.tools.WarningCollector]
+  static field $stable  I
+  <init>  ()V
+  add  (Ljava/lang/String;)V
+  emit  (Lkotlinx/serialization/json/JsonObjectBuilder;)V
+[mcp.tools.ListFilters]
+  static field $stable  I
+  <init>  (Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;ZLjava/lang/Integer;IILjava/util/Set;ZLjava/lang/String;)V
+  <init>  (Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;ZLjava/lang/Integer;IILjava/util/Set;ZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  <init>  ()V
+  getId  ()Ljava/lang/Integer;
+  getName  ()Ljava/lang/String;
+  getKind  ()Ljava/lang/String;
+  getWithinTiles  ()Ljava/lang/Integer;
+  getWithinZone  ()Z
+  getPlane  ()Ljava/lang/Integer;
+  getLimit  ()I
+  getOffset  ()I
+  getFields  ()Ljava/util/Set;
+  getVerbose  ()Z
+  getSort  ()Ljava/lang/String;
+  component1  ()Ljava/lang/Integer;
+  component2  ()Ljava/lang/String;
+  component3  ()Ljava/lang/String;
+  component4  ()Ljava/lang/Integer;
+  component5  ()Z
+  component6  ()Ljava/lang/Integer;
+  component7  ()I
+  component8  ()I
+  component9  ()Ljava/util/Set;
+  component10  ()Z
+  component11  ()Ljava/lang/String;
+  copy  (Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;ZLjava/lang/Integer;IILjava/util/Set;ZLjava/lang/String;)Lcom/projectx/mcp/tools/ListFilters;
+  static copy$default  (Lcom/projectx/mcp/tools/ListFilters;Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;ZLjava/lang/Integer;IILjava/util/Set;ZLjava/lang/String;ILjava/lang/Object;)Lcom/projectx/mcp/tools/ListFilters;
+  toString  ()Ljava/lang/String;
+  hashCode  ()I
+  equals  (Ljava/lang/Object;)Z
+  matchesName  (Ljava/lang/String;)Z
+[mcp.tools.MemoryTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/MemoryTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+  validateAddress  (JJ)V
+  resolveAddress  (Ljava/lang/String;)J
+  parseNumber  (Ljava/lang/String;)J
+  readTyped  (Ljava/lang/foreign/MemorySegment;JLjava/lang/String;)Ljava/lang/String;
+  typeSize  (Ljava/lang/String;)J
+  safeCall  (Lkotlin/jvm/functions/Function0;)Lio/modelcontextprotocol/kotlin/sdk/types/CallToolResult;
+[mcp.tools.ActionTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/ActionTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.ContentTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/ContentTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.Cs2Tools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/Cs2Tools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.EntityTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/EntityTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.ExploreTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/ExploreTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.GameStateTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/GameStateTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.GrandExchangeTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/GrandExchangeTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.InterfaceTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/InterfaceTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.InventoryTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/InventoryTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.LogTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/LogTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.MetaTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/MetaTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.PacketLogTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/PacketLogTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.PlayerTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/PlayerTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.ProjectionTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/ProjectionTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.ScriptTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/ScriptTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+  findMeta  (Ljava/lang/String;)Lcom/projectx/script/ScriptMetadata;
+  verdict$com_projectx_com_projectx  (Lcom/projectx/store/StartRefusal$Reason;)Lcom/projectx/mcp/tools/ScriptTools$StartVerdict;
+[mcp.tools.VarTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/VarTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.WorldTools]
+  static field INSTANCE  Lcom/projectx/mcp/tools/WorldTools;
+  static field $stable  I
+  register  (Lio/modelcontextprotocol/kotlin/sdk/server/Server;)I
+[mcp.tools.Cs2Tools$OpcodeRow]
+  <init>  (ILjava/lang/String;JLjava/lang/String;)V
+  getOpcode  ()I
+  getHex  ()Ljava/lang/String;
+  getHandlerAddr  ()J
+  getGhidraName  ()Ljava/lang/String;
+  component1  ()I
+  component2  ()Ljava/lang/String;
+  component3  ()J
+  component4  ()Ljava/lang/String;
+  copy  (ILjava/lang/String;JLjava/lang/String;)Lcom/projectx/mcp/tools/Cs2Tools$OpcodeRow;
+  static copy$default  (Lcom/projectx/mcp/tools/Cs2Tools$OpcodeRow;ILjava/lang/String;JLjava/lang/String;ILjava/lang/Object;)Lcom/projectx/mcp/tools/Cs2Tools$OpcodeRow;
+  toString  ()Ljava/lang/String;
+  hashCode  ()I
+  equals  (Ljava/lang/Object;)Z
+[mcp.tools.ScriptTools$StartVerdict]
+  static field KEEP_WAITING  Lcom/projectx/mcp/tools/ScriptTools$StartVerdict;
+  static field START_AGAIN  Lcom/projectx/mcp/tools/ScriptTools$StartVerdict;
+  static field REFUSED  Lcom/projectx/mcp/tools/ScriptTools$StartVerdict;
+  static values  ()[Lcom/projectx/mcp/tools/ScriptTools$StartVerdict;
+  static valueOf  (Ljava/lang/String;)Lcom/projectx/mcp/tools/ScriptTools$StartVerdict;
+  static getEntries  ()Lkotlin/enums/EnumEntries;
