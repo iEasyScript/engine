@@ -61,6 +61,11 @@ AREA_ORDER = ("Overlay UI", "Overlay DSL", "Script calls", "Web walker", "Interf
 # Kotlin `internal` types compile to public classes, so javap cannot tell them from API; they are named
 # here instead. Only needed for internal types that live in one of the packages above.
 INTERNAL_TYPES = {
+    "com.projectx.game.interfaces.ActionBarWalkKt",
+    "com.projectx.game.interfaces.IFSlotKt",
+    "com.projectx.game.items.ItemMaterialsKt",
+    "com.projectx.pathfinder.LocRoutingKt",
+    "com.projectx.pathfinder.WorldCollisionKt",
     "com.projectx.ui.backend.dsl.commands.CardPlacement",
     "com.projectx.ui.backend.dsl.commands.DrawTextCardCommand",
     "com.projectx.script.InMemoryJar",

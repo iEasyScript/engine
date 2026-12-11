@@ -41,20 +41,6 @@ private fun iconSlots(barInterface: String): Map<Int, IFSlot> = (1..ActionBarMod
     IFSlot(hash ushr 16, hash and 0xFFFF)
 }
 
-internal fun walkActionBars(
-    varps: VarReader,
-    slots: Map<Int, Map<Int, IFSlot>> = actionbarSlots,
-    visit: (ResolvedSlot, IFSlot) -> Unit,
-) {
-    for ((barLocation, barNumber) in ActionBarModel.activeBars(varps)) {
-        val bar = slots[barLocation] ?: continue
-        for (slot in 1..ActionBarModel.SLOTS) {
-            val icon = bar[slot] ?: continue
-            visit(ActionBarModel.resolveSlot(barNumber, slot, varps), icon)
-        }
-    }
-}
-
 private fun liveVarps(): VarReader {
     val domain = Bootstrap.client.playerVarDomain
     return object : VarReader {
