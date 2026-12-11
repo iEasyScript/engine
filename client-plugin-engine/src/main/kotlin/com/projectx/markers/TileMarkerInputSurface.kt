@@ -3,7 +3,6 @@ package com.projectx.markers
 import com.projectx.game.bootstrap.Bootstrap
 import com.projectx.game.hooks.Priority
 import com.projectx.game.nxt.MainState
-import com.projectx.quest.editor.TilePickResolver
 import com.projectx.ui.backend.dsl.ImGuiDsl
 import com.projectx.ui.backend.dsl.scopes.button
 import com.projectx.ui.backend.dsl.scopes.popStyleColor

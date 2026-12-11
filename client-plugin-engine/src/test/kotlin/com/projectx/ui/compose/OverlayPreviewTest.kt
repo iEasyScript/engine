@@ -3,11 +3,6 @@ package com.projectx.ui.compose
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
-import com.projectx.quest.data.Quest
-import com.projectx.quest.data.QuestStep
-import com.projectx.quest.editor.QuestActionFactory
-import com.projectx.quest.editor.QuestConditionFactory
-import com.projectx.quest.editor.QuestEditorState
 import com.projectx.script.BooleanConfigItem
 import com.projectx.script.ConfigSection
 import com.projectx.script.ConfigurableScript
@@ -94,26 +89,6 @@ class OverlayPreviewTest {
         LibraryModel.sendingLogsFor = Portables::class.java.name
         render("library-send-logs")
         LibraryModel.sendingLogsFor = null
-
-        QuestEditorState.beginEdit(
-            Quest(
-                slug = "cooks-assistant",
-                name = "Cook's Assistant",
-                steps = listOf(
-                    QuestStep(
-                        title = "Talk to the Cook",
-                        text = "Speak to the Cook in the kitchen of Lumbridge Castle.",
-                        actions = listOf(QuestActionFactory.direction(3208, 3214), QuestActionFactory.conversationHighlight()),
-                        postconditions = listOf(QuestConditionFactory.inventoryContains()),
-                    ),
-                    QuestStep(title = "Collect an egg"),
-                    QuestStep(title = "Collect a bucket of milk"),
-                ),
-            ),
-        )
-        OverlayNavigation.open(Page.Quests)
-        render("quest-editor")
-        QuestEditorState.discard()
     }
 
     private fun render(name: String) {

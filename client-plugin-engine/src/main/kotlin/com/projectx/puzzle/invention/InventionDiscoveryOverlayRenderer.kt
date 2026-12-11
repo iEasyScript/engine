@@ -4,7 +4,7 @@ import com.projectx.game.hooks.Priority
 import com.projectx.game.math.Vector2f
 import com.projectx.game.nxt.interfaces.ScreenRect
 import com.projectx.puzzle.PuzzleClient
-import com.projectx.quest.overlay.pulseAlpha
+import com.projectx.ui.highlight.pulseAlpha
 import com.projectx.ui.backend.dsl.ImGuiDsl.backgroundDrawList
 import com.projectx.ui.backend.dsl.scopes.BackgroundDrawListScope
 import com.projectx.ui.backend.dsl.utils.ImGuiColors

@@ -56,7 +56,6 @@ import com.projectx.ui.compose.screens.InventionScreen
 import com.projectx.ui.compose.screens.InventoryScreen
 import com.projectx.ui.compose.screens.LogsScreen
 import com.projectx.ui.compose.screens.PacketLogScreen
-import com.projectx.ui.compose.screens.QuestsScreen
 import com.projectx.ui.compose.screens.SettingsScreen
 import com.projectx.ui.compose.screens.StoreScreen
 import com.projectx.ui.compose.screens.TileMarkersScreen
@@ -110,7 +109,6 @@ private fun PageContent(page: Page) = when (page) {
     Page.Library -> LibraryScreen()
     Page.Store -> StoreScreen()
     Page.Local -> LibraryScreen(LocalScripts)
-    Page.Quests -> QuestsScreen()
     Page.Xp -> XpScreen()
     Page.Inventory -> InventoryScreen()
     Page.Effects -> EffectsScreen()

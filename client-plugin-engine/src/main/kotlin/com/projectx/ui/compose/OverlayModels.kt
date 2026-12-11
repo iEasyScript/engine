@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.projectx.markers.TileMarkerState
-import com.projectx.quest.editor.QuestEditorState
 import com.projectx.store.Entitlements
 import com.projectx.ui.UIState
 import com.projectx.ui.compose.library.LibraryModel
@@ -18,8 +17,6 @@ import com.projectx.ui.compose.screens.InventionModel
 import com.projectx.ui.compose.screens.InventoryModel
 import com.projectx.ui.compose.screens.LogsModel
 import com.projectx.ui.compose.screens.PacketLogModel
-import com.projectx.ui.compose.screens.QuestEditorModel
-import com.projectx.ui.compose.screens.QuestsModel
 import com.projectx.ui.compose.screens.SettingsModel
 import com.projectx.ui.compose.screens.StoreModel
 import com.projectx.ui.compose.screens.TileMarkersModel
@@ -96,10 +93,10 @@ object OverlayModels {
     fun prepare() {
         if (prepared) return
         listOf(
-            UIState, TileMarkerState, QuestEditorState, OverlayNavigation, OverlayKeyboard, OverlayClock, LibraryModel,
-            StoreModel, QuestsModel, XpModel, InventoryModel, EffectsModel, InventionModel, FarmingModel, EntitiesModel,
+            UIState, TileMarkerState, OverlayNavigation, OverlayKeyboard, OverlayClock, LibraryModel,
+            StoreModel, XpModel, InventoryModel, EffectsModel, InventionModel, FarmingModel, EntitiesModel,
             TileMarkersModel, LogsModel, PacketLogModel, InputRecordingModel, VariablesModel, InterfacesModel, Cs2Model,
-            SettingsModel, QuestEditorModel,
+            SettingsModel,
         )
         prepared = true
     }
@@ -110,7 +107,6 @@ object OverlayModels {
         SettingsModel.reconcile()
         if (!prepared) return
         GameThread.drain()
-        QuestEditorModel.refresh()
         if (!ComposeOverlay.visible) return
         Entitlements.refreshWhileWatched()
         LibraryModel.refresh()
@@ -125,7 +121,6 @@ object OverlayModels {
         Page.Library -> null
         Page.Store -> StoreModel.feed
         Page.Local -> null
-        Page.Quests -> QuestsModel.feed
         Page.Xp -> XpModel.feed
         Page.Inventory -> InventoryModel.feed
         Page.Effects -> EffectsModel.feed

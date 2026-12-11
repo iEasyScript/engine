@@ -8,7 +8,6 @@ import com.projectx.game.math.WorldToScreen
 import com.projectx.game.nxt.HeightMap
 import com.projectx.game.nxt.MainState
 import com.projectx.markers.TileMarkerStore.Rendered
-import com.projectx.quest.editor.TilePickResolver
 import com.projectx.script.api.localPlayer
 import com.projectx.ui.backend.dsl.ImGuiDsl.backgroundDrawList
 import com.projectx.ui.backend.dsl.scopes.BackgroundDrawListScope

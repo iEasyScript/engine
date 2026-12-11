@@ -21,8 +21,6 @@ import com.projectx.store.Entitlements
 import com.projectx.store.Instances
 import com.projectx.store.RareDrops
 import com.projectx.store.RunReports
-import com.projectx.quest.data.QuestLibrary
-import com.projectx.quest.solver.registerExampleSolvers
 import com.projectx.script.ScriptExecutor
 import com.projectx.ui.backend.native.LiveTextures
 import com.projectx.ui.backend.native.StringAllocator
@@ -74,8 +72,6 @@ object Bootstrap {
             println("Initializing native access at base address 0x${baseAddr.toString(16)}")
             NativeAccess.init(MemorySegment.ofAddress(baseAddr).reinterpret(0x2000000L))
 
-            QuestLibrary.warm()
-
             Entitlements.start()
             Instances.start()
             RunReports.start()
@@ -106,8 +102,6 @@ object Bootstrap {
             println("Parsing and applying hooks...")
             HookManager.parseAndApplyHooks(NativeAccess.BASE_ADDR)
             ServerProtDispatchCapture.install()
-
-            registerExampleSolvers()
 
             println("Project X successfully initialized - build ${BuildInfo.VERSION}. (MCP server disabled - enable from Settings tab)")
         }

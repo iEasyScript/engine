@@ -8,11 +8,6 @@ import com.projectx.game.highlight.HighlightTick
 import com.projectx.game.farming.FarmingTracker
 import com.projectx.game.invention.InventionComponentTracker
 import com.projectx.game.invention.InventionXpTracker
-import com.projectx.quest.runtime.ConditionEvaluator
-import com.projectx.quest.runtime.QuestHighlightTick
-import com.projectx.quest.runtime.QuestInstanceTracker
-import com.projectx.quest.runtime.StepAdvancer
-import com.projectx.quest.overlay.QuestOverlayRenderer
 import com.projectx.game.hooks.Hook
 import com.projectx.game.hooks.HookManager
 import com.projectx.game.hooks.Priority
@@ -72,24 +67,8 @@ object ClientMainLogic {
             // to render_model+0x100..0x134 aren't immediately zeroed by its CATEGORY-path
             // fade-out branch.
             try {
-                // Instance-origin tracking must run before any quest renderer / tick that
-                // resolves instance-relative direction/path coordinates to world space.
-                QuestInstanceTracker.tick()
                 HighlightTick.tick(range = UIState.entityRange.value.coerceAtLeast(40))
-                // After HighlightTick so the quest-target highlight (yellow) overrides
-                // the generic clickbox highlight (cyan) on the same entity.
-                QuestHighlightTick.tick()
                 InventionDiscoveryFeature.tick(UIState.inventionDiscoverySolver.value)
-                // Step advancer and dialog text snapshot run on the main-logic tick (NOT
-                // the render thread) so the InterfaceList traversal happens while scene
-                // mutation is paused. Reading dialog interface peer components from the
-                // render thread races scene tear-down on instance transitions → SIGSEGV.
-                StepAdvancer.maybeTick(UIState.questHelperAutoAdvance.value)
-                ConditionEvaluator.tickSnapshot()
-                // Dialog/inventory/component highlight matching reads live component text (EASTL
-                // getString); must run here, not on the render thread, or it races the dialogue
-                // rebuild → torn heap pointer → SIGSEGV (masked by the EGL shutdown core).
-                QuestOverlayRenderer.tickInterfaceHighlights()
                 // Sample augmented-item XP on the main-logic thread (owns inventory memory); the
                 // Skills tab reads the published snapshot. Isolated so a stale read can't skip build().
                 try {
