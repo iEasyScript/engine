@@ -11,6 +11,7 @@ pub struct AuthTokens {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
+    #[serde(default)]
     pub id: Option<String>,
     #[serde(rename = "userId")]
     pub user_id: String,
@@ -20,26 +21,22 @@ pub struct User {
     pub suffix: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     #[serde(rename = "accountId")]
     pub account_id: String,
-    #[serde(rename = "displayName")]
-    #[serde(default)]
+    #[serde(rename = "displayName", default)]
     pub display_name: Option<String>,
     #[serde(rename = "userHash")]
     pub user_hash: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Session {
     pub user: User,
     pub accounts: Vec<Account>,
     pub tokens: AuthTokens,
     pub session_id: String,
-    /// The consent id_token (from the consent flow, different client_id).
-    /// Required for creating new game sessions — the launcher id_token won't work.
-    #[serde(default)]
     pub consent_id_token: Option<String>,
 }
 

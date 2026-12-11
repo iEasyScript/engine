@@ -2,74 +2,51 @@
 name = "project-x-launcher"
 version = "0.1.0"
 edition = "2021"
+build = "build.rs"
+
+[[bin]]
+name = "project-x-launcher"
+path = "src/main.rs"
 
 [dependencies]
-# Windowing + WebView
-tao = "0.34"
-wry = "0.49"
-
-# Async runtime + HTTP
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-bytes = "1"
-
-# Archive extraction (pure Rust)
+anyhow = "1"
 ar = "0.9"
-tar = "0.4"
-xz2 = "0.1"
-flate2 = "1"
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-
-# Crypto
-sha2 = "0.10"
 base64 = "0.22"
+bytes = "1"
+directories = "6"
+env_logger = "0.11"
+flate2 = "1"
+fs2 = "0.4"
+log = "0.4"
 rand = "0.9"
-
-# Serialization
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rust-embed = { version = "8", features = ["include-exclude"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-# Platform
-directories = "6"
-fs2 = "0.4"
-
-# Embed UI assets
-rust-embed = { version = "8", features = ["include-exclude"] }
-
-# URL handling
+sha2 = "0.10"
+tao = "0.34"
+tar = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "io-util"] }
 url = "2"
+wry = "0.49"
+xz2 = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
-# Logging
-log = "0.4"
-env_logger = "0.11"
-
-# Error handling
-anyhow = "1"
-
-# Engine injection + the supervisor control socket (AF_UNIX is a filesystem
-# socket on Win10+, but std only exposes UnixStream on unix).
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2"
-
-[target.'cfg(windows)'.dependencies.windows-sys]
-version = "0.61"
-features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_ToolHelp",
-    # LoadLibraryW/GetProcAddress, for probing the Vulkan loader before choosing a
-    # renderer build (see game::renderer).
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
-]
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Compiles assets/projectx.rc so the crest ships as icon resource 1: Explorer, shortcuts
-# and pinned taskbar entries read it straight off the executable.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 

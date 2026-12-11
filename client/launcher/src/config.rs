@@ -1,122 +1,71 @@
-use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{anyhow, Context, Result};
 use directories::ProjectDirs;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::auth::types::Account;
 use crate::game::process::launcher_binary_name;
 use crate::game::renderer::RendererPref;
 use crate::scheduler::ScriptPlan;
 
-#[derive(Debug, Clone, Serialize)]
+pub const APP_NAME: &str = "project-x-launcher";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum ServerMode {
+    #[default]
     Live,
     Custom,
 }
 
-impl Default for ServerMode {
-    fn default() -> Self {
-        ServerMode::Live
-    }
-}
-
-/// Deserialize `ServerMode` leniently so configs written by older launcher
-/// builds keep loading. The removed `Proxy` variant (deprecated in favour of the
-/// Project X engine's in-process sniffer) and any unknown future string both fall
-/// back to `Live` rather than failing the whole config parse.
 impl<'de> Deserialize<'de> for ServerMode {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Ok(match raw.as_str() {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(match name.as_str() {
             "Custom" => ServerMode::Custom,
             "Live" => ServerMode::Live,
-            // "Proxy" (removed) and anything unrecognised → safe default.
             other => {
-                log::warn!("Unknown server_mode {:?} in config; defaulting to Live", other);
+                log::warn!("Unknown server mode {other:?} in config.json; using Live");
                 ServerMode::Live
             }
         })
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Config {
-    #[serde(default)]
-    pub close_after_launch: bool,
-    #[serde(default)]
-    pub custom_launch_command: Option<String>,
-    #[serde(default)]
-    pub server_mode: ServerMode,
-    #[serde(default)]
-    pub custom_server_host: Option<String>,
-    #[serde(default)]
-    pub custom_server_port: Option<u16>,
-    #[serde(default)]
-    pub custom_config_uri: Option<String>,
-    #[serde(default)]
-    pub custom_rsa_modulus: Option<String>,
-    /// When true, after the launcher spawns `rs2client` it injects the Project X
-    /// engine: GDB-`dlopen` of `libprojectxbootstrap.so` on Linux (the same
-    /// mechanism as `launch/run-projectx.sh`), `projectx_engine_injector.exe` loading
-    /// `projectxbootstrap.dll` on Windows. macOS has no implementation and logs
-    /// a skip. Best-effort: a failure never blocks or kills the client launch.
-    #[serde(default)]
-    pub auto_inject_projectx: bool,
-    /// Raises the log level to `debug`, which includes the per-message IPC trace. The UI polls
-    /// (`ListClients` every few seconds while the Clients panel is open), so that trace is noise
-    /// during normal use and detail only when something is being diagnosed. `RUST_LOG` still wins.
-    #[serde(default)]
-    pub debug_logging: bool,
-    /// Which renderer build of the client to launch. `Auto` (the default) prefers
-    /// the Vulkan client and falls back to OpenGL when the host has no Vulkan
-    /// loader or the installed engine carries no Vulkan offset table. Pin it to
-    /// `"Vulkan"` or `"OpenGl"` to force one while diagnosing a renderer problem.
-    #[serde(default)]
-    pub renderer: RendererPref,
-    #[serde(default)]
-    pub plugins: PluginsConfig,
-    /// Each character's own script plan, run when its client starts: account id to plan.
-    #[serde(default)]
-    pub character_plans: HashMap<String, ScriptPlan>,
-}
-
-/// Where the launcher reads the engine release from; overridable so a fork can point it at its own repository.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PluginsConfig {
-    /// Alias kept so a config written before the move to GitHub still loads.
-    #[serde(default, alias = "gitlab_host")]
+    #[serde(alias = "gitlab_host")]
     pub api_host: Option<String>,
-    #[serde(default)]
     pub project_path: Option<String>,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            close_after_launch: false,
-            custom_launch_command: None,
-            server_mode: ServerMode::default(),
-            custom_server_host: None,
-            custom_server_port: None,
-            custom_config_uri: None,
-            custom_rsa_modulus: None,
-            auto_inject_projectx: false,
-            debug_logging: false,
-            renderer: RendererPref::default(),
-            plugins: PluginsConfig::default(),
-            character_plans: HashMap::new(),
-        }
-    }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub close_after_launch: bool,
+    pub custom_launch_command: Option<String>,
+    pub server_mode: ServerMode,
+    pub custom_server_host: Option<String>,
+    pub custom_server_port: Option<u16>,
+    pub custom_config_uri: Option<String>,
+    pub custom_rsa_modulus: Option<String>,
+    pub auto_inject_projectx: bool,
+    pub debug_logging: bool,
+    pub renderer: RendererPref,
+    pub plugins: PluginsConfig,
+    pub character_plans: HashMap<String, ScriptPlan>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Credentials {
+    #[serde(default)]
     pub sessions: Vec<SavedSession>,
 }
 
@@ -129,19 +78,16 @@ pub struct SavedSession {
     pub refresh_token: String,
     pub expiry: u64,
     #[serde(default)]
-    pub accounts: Vec<crate::auth::types::Account>,
+    pub accounts: Vec<Account>,
     #[serde(default)]
     pub session_id: Option<String>,
-    /// Consent id_token (from the consent flow, different from launcher id_token).
-    /// Used to create fresh game sessions at launch time.
     #[serde(default)]
     pub consent_id_token: Option<String>,
-    /// The character (`Account::account_id`) last selected/launched under this
-    /// Jagex account, restored as the default when the user switches back to it.
     #[serde(default)]
     pub last_account_id: Option<String>,
 }
 
+#[derive(Debug, Clone)]
 pub struct Paths {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -150,63 +96,44 @@ pub struct Paths {
     pub creds_file: PathBuf,
     pub lock_file: PathBuf,
     pub rs3_binary: PathBuf,
-    /// Records the `.deb` digest the launcher was installed from, so only Linux
-    /// — the one host that installs from a package index — ever reads it.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub rs3_hash: PathBuf,
 }
 
 impl Paths {
-    pub fn new() -> Result<Self> {
-        let dirs = ProjectDirs::from("", "", "project-x-launcher")
-            .context("Failed to determine project directories")?;
-
-        let config_dir = dirs.config_dir().to_path_buf();
+    pub fn new() -> Result<Paths> {
+        let dirs = project_dirs().ok_or_else(|| anyhow!("Could not find this account's application folders"))?;
         let data_dir = dirs.data_dir().to_path_buf();
-        let runtime_dir = dirs
-            .runtime_dir()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| data_dir.join("run"));
+        let runtime_dir = dirs.runtime_dir().map(Path::to_path_buf).unwrap_or_else(|| data_dir.join("run"));
+        Ok(Paths::rooted(dirs.config_dir().to_path_buf(), data_dir, runtime_dir))
+    }
 
-        let launcher_name = launcher_binary_name();
-
-        Ok(Self {
+    fn rooted(config_dir: PathBuf, data_dir: PathBuf, runtime_dir: PathBuf) -> Paths {
+        let binary = launcher_binary_name();
+        Paths {
             config_file: config_dir.join("config.json"),
             creds_file: data_dir.join("creds.json"),
             lock_file: runtime_dir.join("lock"),
-            rs3_binary: data_dir.join(launcher_name),
-            rs3_hash: data_dir.join(format!("{}.sha256", launcher_name)),
+            rs3_binary: data_dir.join(binary),
+            rs3_hash: data_dir.join(format!("{binary}.sha256")),
             config_dir,
             data_dir,
             runtime_dir,
-        })
+        }
     }
 
     pub fn ensure_dirs(&self) -> Result<()> {
-        fs::create_dir_all(&self.config_dir)?;
-        fs::create_dir_all(&self.data_dir)?;
-        fs::create_dir_all(&self.runtime_dir)?;
-        // The config/data dirs hold OAuth tokens — keep them owner-only.
-        restrict_dir_permissions(&self.config_dir);
-        restrict_dir_permissions(&self.data_dir);
+        for dir in [&self.config_dir, &self.data_dir, &self.runtime_dir] {
+            fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+        }
+        for dir in [&self.config_dir, &self.data_dir] {
+            if let Err(e) = restrict_dir(dir) {
+                log::warn!("Could not restrict {} to this account: {}", dir.display(), e);
+            }
+        }
         Ok(())
     }
 
-    /// The data directory (and `HOME`-redirect target) for a given server mode.
-    ///
-    /// * [`ServerMode::Live`] → the canonical shared data dir
-    ///   (`~/.local/share/project-x-launcher`). This is the location the injected
-    ///   Project X engine reads from for official play, so live cache/prefs/
-    ///   binaries stay where the engine and any existing install expect them.
-    /// * [`ServerMode::Custom`] → a `custom/` subdir of it
-    ///   (`~/.local/share/project-x-launcher/custom`), so a private server's cache,
-    ///   preferences, `rs3linux`/`rs2client` binaries and creds never mix with
-    ///   the official install.
-    ///
-    /// A subdir (rather than a sibling) is the cleanest fit for how paths are
-    /// built here: it stays under the single `ProjectDirs` root that
-    /// `ensure_dirs` already creates and restricts to 0700, and that
-    /// `migrate_data_dir` relocates as one unit.
     pub fn data_dir_for_mode(&self, mode: &ServerMode) -> PathBuf {
         match mode {
             ServerMode::Live => self.data_dir.clone(),
@@ -215,164 +142,263 @@ impl Paths {
     }
 }
 
-/// The NXT client cache directory under a given data dir. The client writes its
-/// SQLite JS5 cache to `$HOME/Jagex/RuneScape`, and the launcher redirects
-/// `HOME` to the mode-selected data dir — so this is the same path exported as
-/// `RS_CACHE_DIR` for the injected engine to read.
+pub fn project_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("", "", APP_NAME)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn cache_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("Jagex").join("RuneScape")
 }
 
-/// Restrict a directory to owner-only access (0700). No-op on non-unix.
-fn restrict_dir_permissions(dir: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = fs::set_permissions(dir, fs::Permissions::from_mode(0o700)) {
-            log::warn!("Failed to set 0700 on {}: {}", dir.display(), e);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
+pub fn load_config(path: &Path) -> Config {
+    load_json(path)
 }
 
-/// Load and deserialize a JSON file, distinguishing three cases:
-/// - absent → default (first run, expected)
-/// - present but unreadable → log error, default (do not destroy the file)
-/// - present but unparseable → log error, back the file up to `<name>.bak`
-///   (numbered if a backup already exists), then default. This prevents the
-///   next save from silently overwriting recoverable data.
-fn load_or_default<T: DeserializeOwned + Default>(path: &Path, label: &str) -> T {
-    match fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str(&contents) {
-            Ok(value) => value,
-            Err(e) => {
-                log::error!(
-                    "Failed to parse {} at {}: {}. Backing up and using defaults.",
-                    label,
-                    path.display(),
-                    e
-                );
-                backup_corrupt_file(path);
-                T::default()
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+pub fn save_config(path: &Path, config: &Config) -> Result<()> {
+    save_json(path, config)
+}
+
+pub fn load_credentials(path: &Path) -> Credentials {
+    load_json(path)
+}
+
+pub fn save_credentials(path: &Path, creds: &Credentials) -> Result<()> {
+    save_json(path, creds)
+}
+
+fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return T::default(),
         Err(e) => {
-            log::error!(
-                "Failed to read {} at {}: {}. Using defaults (file left intact).",
-                label,
-                path.display(),
-                e
-            );
+            log::error!("Could not read {}: {}; using defaults and leaving the file alone", path.display(), e);
+            return T::default();
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(e) => {
+            log::error!("{} is not valid: {}; using defaults", path.display(), e);
+            set_aside(path);
             T::default()
         }
     }
 }
 
-/// Move a corrupt file aside to `<path>.bak`, or `<path>.bak.N` if that exists.
-fn backup_corrupt_file(path: &Path) {
-    let mut backup = {
-        let mut name = path.as_os_str().to_owned();
-        name.push(".bak");
-        PathBuf::from(name)
-    };
-    let mut n: u32 = 1;
-    while backup.exists() {
-        let mut name = path.as_os_str().to_owned();
-        name.push(format!(".bak.{}", n));
-        backup = PathBuf::from(name);
-        n += 1;
-    }
+fn set_aside(path: &Path) {
+    let backup = free_backup_name(path);
     match fs::rename(path, &backup) {
-        Ok(()) => log::warn!(
-            "Backed up corrupt file {} to {}",
-            path.display(),
-            backup.display()
-        ),
-        Err(e) => log::error!(
-            "Failed to back up corrupt file {}: {}",
-            path.display(),
-            e
-        ),
+        Ok(()) => log::warn!("Kept the unreadable file as {}", backup.display()),
+        Err(e) => log::error!("Could not move {} aside: {}", path.display(), e),
     }
 }
 
-/// Atomically write `contents` to `path`: write to a temp file in the same
-/// directory (0600 on unix so tokens never land world-readable), fsync, then
-/// rename over the target. The parent dir is created and restricted to 0700.
-pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("Cannot determine parent directory for atomic write")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("Failed to create {}", parent.display()))?;
-    restrict_dir_permissions(parent);
-
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "config".to_string());
-    let tmp = parent.join(format!(".{}.{}.tmp", file_name, std::process::id()));
-
-    let write_result = (|| -> Result<()> {
-        let mut file = fs::File::create(&tmp)
-            .with_context(|| format!("Failed to create temp file {}", tmp.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .context("Failed to set 0600 on temp file")?;
-        }
-        file.write_all(contents)
-            .context("Failed to write temp file contents")?;
-        file.sync_all().context("Failed to fsync temp file")?;
-        Ok(())
-    })();
-
-    if let Err(e) = write_result {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
+fn free_backup_name(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let first = path.with_file_name(format!("{name}.bak"));
+    if !first.exists() {
+        return first;
     }
+    (1..)
+        .map(|n| path.with_file_name(format!("{name}.bak.{n}")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(first)
+}
 
-    fs::rename(&tmp, path).with_context(|| {
-        format!("Failed to rename {} over {}", tmp.display(), path.display())
-    })?;
+fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let json = serde_json::to_vec_pretty(value)?;
+    atomic_write(path, &json)
+}
+
+pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).with_context(|| format!("Failed to create {}", parent.display()))?;
+    if let Err(e) = restrict_dir(parent) {
+        log::debug!("Could not restrict {}: {}", parent.display(), e);
+    }
+    let temp = temp_sibling(path);
+    let written = write_synced(&temp, contents).and_then(|_| fs::rename(&temp, path));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(anyhow!(e)).with_context(|| format!("Failed to write {}", path.display()));
+    }
     Ok(())
 }
 
-pub fn load_config(path: &Path) -> Config {
-    load_or_default(path, "config.json")
+fn temp_sibling(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{serial}.tmp", process::id()))
 }
 
-pub fn save_config(path: &Path, config: &Config) -> Result<()> {
-    let json = serde_json::to_string_pretty(config)?;
-    atomic_write(path, json.as_bytes())
+fn write_synced(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut file = owner_only_file(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
 }
 
-pub fn load_credentials(path: &Path) -> Credentials {
-    load_or_default(path, "creds.json")
+#[cfg(unix)]
+fn owner_only_file(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)
 }
 
-pub fn save_credentials(path: &Path, creds: &Credentials) -> Result<()> {
-    let json = serde_json::to_string_pretty(creds)?;
-    atomic_write(path, json.as_bytes())
+#[cfg(not(unix))]
+fn owner_only_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create(true).truncate(true).open(path)
+}
+
+#[cfg(unix)]
+fn restrict_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn restrict_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::scratch_dir;
+    use std::ffi::OsString;
 
     #[test]
     fn a_config_from_before_the_script_channels_were_retired_still_loads() {
-        let config: Config = serde_json::from_str(
-            r#"{"close_after_launch":true,"plugins":{"official_auto_update":true,"community_auto_update":true,
-                "official_repo":"iEasyScript/official-scripts","community_repo":"iEasyScript/community-scripts",
-                "api_host":"https://api.example","project_path":"acme/launcher"}}"#,
+        let dir = scratch_dir("config-legacy");
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "close_after_launch": true,
+                "plugins": {
+                    "official_auto_update": true,
+                    "community_auto_update": false,
+                    "official_repo": "a/b",
+                    "community_repo": "c/d",
+                    "api_host": "https://forge.example",
+                    "project_path": "team/launcher"
+                }
+            }"#,
         )
-        .expect("config");
+        .unwrap();
+        let config = load_config(&path);
         assert!(config.close_after_launch);
-        assert_eq!(config.plugins.api_host.as_deref(), Some("https://api.example"));
-        assert_eq!(config.plugins.project_path.as_deref(), Some("acme/launcher"));
+        assert_eq!(config.plugins.api_host.as_deref(), Some("https://forge.example"));
+        assert_eq!(config.plugins.project_path.as_deref(), Some("team/launcher"));
+    }
+
+    #[test]
+    fn server_mode_is_lenient_and_custom_round_trips() {
+        for (text, expected) in [("Proxy", ServerMode::Live), ("Banana", ServerMode::Live), ("Custom", ServerMode::Custom)] {
+            let config: Config = serde_json::from_str(&format!(r#"{{"server_mode":"{text}"}}"#)).unwrap();
+            assert_eq!(config.server_mode, expected, "{text}");
+        }
+        let json = serde_json::to_string(&Config { server_mode: ServerMode::Custom, ..Config::default() }).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.server_mode, ServerMode::Custom);
+    }
+
+    #[test]
+    fn the_legacy_host_key_is_read_and_saved_under_its_new_name() {
+        let config: Config = serde_json::from_str(r#"{"plugins":{"gitlab_host":"https://old.example"}}"#).unwrap();
+        assert_eq!(config.plugins.api_host.as_deref(), Some("https://old.example"));
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(saved.contains("\"api_host\""));
+        assert!(!saved.contains("gitlab_host"));
+    }
+
+    #[test]
+    fn a_config_round_trips_through_its_file() {
+        let dir = scratch_dir("config-round-trip");
+        let path = dir.join("nested").join("config.json");
+        let config = Config {
+            close_after_launch: true,
+            custom_launch_command: Some("\"C:\\Program Files\\wrap.exe\" %command%".into()),
+            custom_server_host: Some("10.0.0.2".into()),
+            custom_server_port: Some(43594),
+            auto_inject_projectx: true,
+            debug_logging: true,
+            renderer: RendererPref::OpenGl,
+            ..Config::default()
+        };
+        save_config(&path, &config).unwrap();
+        let back = load_config(&path);
+        assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&config).unwrap());
+    }
+
+    #[test]
+    fn a_corrupt_file_is_kept_aside_and_defaults_come_back() {
+        let dir = scratch_dir("config-corrupt");
+        let path = dir.join("config.json");
+        fs::write(&path, "{ not json").unwrap();
+        assert!(!load_config(&path).close_after_launch);
+        assert!(dir.join("config.json.bak").exists());
+        assert!(!path.exists());
+
+        fs::write(&path, "[1, 2").unwrap();
+        load_config(&path);
+        assert!(dir.join("config.json.bak.1").exists());
+    }
+
+    #[test]
+    fn a_missing_file_gives_defaults_without_creating_anything() {
+        let dir = scratch_dir("config-missing");
+        let creds = load_credentials(&dir.join("creds.json"));
+        assert!(creds.sessions.is_empty());
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temporary_file_behind() {
+        let dir = scratch_dir("atomic-write");
+        let path = dir.join("state.json");
+        atomic_write(&path, b"first").unwrap();
+        atomic_write(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![OsString::from("state.json")]);
+
+        let blocked = dir.join("a-folder");
+        fs::create_dir_all(blocked.join("inside")).unwrap();
+        assert!(atomic_write(&blocked, b"x").is_err());
+        let leftovers = fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("atomic-write-mode").join("private");
+        let path = dir.join("creds.json");
+        atomic_write(&path, b"{}").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn mode_folders_and_the_cache_folder_are_where_the_client_expects() {
+        let paths = Paths::rooted("c".into(), "d".into(), "r".into());
+        assert!(paths.data_dir_for_mode(&ServerMode::Custom).ends_with("custom"));
+        assert_eq!(paths.data_dir_for_mode(&ServerMode::Live), PathBuf::from("d"));
+        assert!(cache_dir(Path::new("d")).ends_with(Path::new("Jagex").join("RuneScape")));
+        assert!(paths.rs3_hash.to_string_lossy().ends_with(".sha256"));
+        assert_eq!(paths.lock_file, PathBuf::from("r").join("lock"));
+    }
+
+    #[test]
+    fn credentials_from_before_accounts_were_saved_still_load() {
+        let creds: Credentials = serde_json::from_str(
+            r#"{"sessions":[{"user_id":"u","display_name":"D","access_token":"a","id_token":"i","refresh_token":"r","expiry":1}]}"#,
+        )
+        .unwrap();
+        let session = &creds.sessions[0];
+        assert!(session.accounts.is_empty());
+        assert!(session.session_id.is_none() && session.consent_id_token.is_none() && session.last_account_id.is_none());
     }
 }

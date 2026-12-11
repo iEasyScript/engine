@@ -1,877 +1,668 @@
-//! Provisioning of the Project X engine home — the directory the injected
-//! bootstrap treats as `PROJECTX_HOME_DIR`.
-//!
-//! The bootstrap resolves the supervisor jar and the engine shadow jar relative
-//! to the library it was loaded from, so "install the engine" means putting
-//! three files in one writable directory: the native bootstrap, the supervisor
-//! jar and the engine shadow jar.
-//!
-//! All three are tracked against the same release the launcher update check reads,
-//! and all three move together. That is the point: a script jar built against a
-//! new engine API needs the engine jar that defines it, and an engine jar with a
-//! new native entry point needs the bootstrap that exports it. Updating only
-//! what happens to ride in the launcher download would let a user run new
-//! scripts on an old bootstrap.
-//!
-//! The two small ones also ship beside the launcher, so a fresh bundle installs
-//! without a download and an unreachable release still yields a working home.
-//! The ~150 MB shadow jar is release-only, which is what keeps a launcher
-//! download in the tens of megabytes.
-//!
-//! A source tree is left alone: when the Gradle output already holds a bootstrap
-//! and an engine jar, that directory *is* the home and nothing is copied or
-//! downloaded, so a rebuilt jar takes effect on the next inject.
+use std::collections::HashMap;
+use std::env;
+use std::fs::{self, File};
+use std::io;
+use std::iter;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::path::{Path, PathBuf};
+use reqwest::Client;
+use sha2::{Digest, Sha256};
+use zip::ZipArchive;
 
 use crate::config::{Paths, PluginsConfig};
+use crate::download::{self, hex, Fetch, TempFile};
 use crate::plugins::{self, Catalog, ReleaseArtifact};
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 pub const BOOTSTRAP_NAME: &str = "projectxbootstrap.dll";
 #[cfg(target_os = "macos")]
 pub const BOOTSTRAP_NAME: &str = "libprojectxbootstrap.dylib";
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub const BOOTSTRAP_NAME: &str = "libprojectxbootstrap.so";
 
-const SUPERVISOR_JAR: &str = "projectx-supervisor.jar";
+pub const SUPERVISOR_NAME: &str = "projectx-supervisor.jar";
+const SOURCE_TREE_LIBS: [&str; 3] = ["client-plugin-engine", "build", "libs"];
+const PXE_MARKER: &str = "projectx/capabilities/script-format-pxe1";
+const MEMORY_MARKER: &str = "projectx/capabilities/script-memory-only";
+const SUPERSEDED_SUFFIX: &str = ".superseded";
+const HOME_ENV: &str = "PROJECTX_HOME_DIR";
 
-/// Where the launcher provisions the engine when it is not running from a
-/// source tree. Its own directory rather than the data dir root: the engine jar
-/// is large enough that a user should be able to see what is taking the space.
+struct Layout {
+    env_home: Option<PathBuf>,
+    source_trees: Vec<PathBuf>,
+    installed: PathBuf,
+    bundles: Vec<PathBuf>,
+}
+
+impl Layout {
+    fn discover() -> Result<Layout> {
+        Ok(Layout { installed: home_dir()?, ..Layout::discover_without_home() })
+    }
+
+    fn discover_without_home() -> Layout {
+        Layout {
+            env_home: env_home(),
+            source_trees: source_trees(),
+            installed: home_dir().unwrap_or_default(),
+            bundles: bundle_dirs(),
+        }
+    }
+
+    fn candidates(&self) -> impl Iterator<Item = &PathBuf> {
+        self.source_trees.iter().chain(iter::once(&self.installed)).chain(self.bundles.iter())
+    }
+
+    fn seeds(&self) -> impl Iterator<Item = &PathBuf> {
+        self.bundles.iter().chain(self.source_trees.iter())
+    }
+
+    fn ready_made_home(&self) -> Option<PathBuf> {
+        self.env_home.clone().or_else(|| self.source_trees.iter().find(|dir| is_complete(dir)).cloned())
+    }
+
+    fn bootstrap(&self) -> Option<PathBuf> {
+        if let Some(home) = &self.env_home {
+            return Some(home.join(BOOTSTRAP_NAME));
+        }
+        let mut with_bootstrap = self.candidates().filter(|dir| dir.join(BOOTSTRAP_NAME).is_file()).peekable();
+        let first = with_bootstrap.peek().map(|dir| (*dir).clone());
+        with_bootstrap.find(|dir| installed_engine_jar(dir).is_some()).cloned().or(first).map(|dir| dir.join(BOOTSTRAP_NAME))
+    }
+
+    fn seed_named(&self, name: &str) -> Option<PathBuf> {
+        self.seeds().map(|dir| dir.join(name)).find(|path| path.is_file())
+    }
+
+    fn seed_with_digest(&self, name: &str, sha256: &str) -> Option<PathBuf> {
+        self.seeds()
+            .map(|dir| dir.join(name))
+            .find(|path| file_digest(path).is_some_and(|digest| digest.eq_ignore_ascii_case(sha256.trim())))
+    }
+}
+
 pub fn home_dir() -> Result<PathBuf> {
     Ok(Paths::new()?.data_dir.join("engine"))
 }
 
-/// The engine home an injection would actually use, or `None` when no engine is
-/// installed.
-///
-/// The bootstrap makes the directory it was loaded from the home the supervisor
-/// resolves the jar in, so this mirrors what the injectors do — take the parent
-/// of the bootstrap [`find_bootstrap`] picked — rather than assuming
-/// [`home_dir`]. A source tree or `PROJECTX_HOME_DIR` therefore reads the same
-/// way before a launch as it does at injection time.
-pub fn resolved_home() -> Option<PathBuf> {
-    find_bootstrap().and_then(|so| so.parent().map(|p| p.to_path_buf()))
+fn env_home() -> Option<PathBuf> {
+    let home = env::var_os(HOME_ENV).filter(|v| !v.is_empty()).map(PathBuf::from)?;
+    home.join(BOOTSTRAP_NAME).is_file().then_some(home)
 }
 
-/// The bootstrap library to inject, or `None` when the engine is not installed.
-///
-/// `PROJECTX_HOME_DIR` wins so a developer can point the launcher at any build.
-/// Otherwise a *complete* directory — one holding an engine jar as well — is
-/// preferred over one that merely has the library: the bootstrap makes the
-/// directory it was loaded from the home the supervisor resolves the jar in, so
-/// loading it out of an incomplete directory starts a JVM with nothing to run.
-/// Within each pass the Gradle output comes first, so a source tree stays
-/// authoritative over an installed copy.
-pub fn find_bootstrap() -> Option<PathBuf> {
-    if let Some(home) = env_home() {
-        let candidate = home.join(BOOTSTRAP_NAME);
-        if candidate.is_file() {
-            return Some(candidate);
+fn libs_under(root: &Path) -> PathBuf {
+    SOURCE_TREE_LIBS.iter().fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    exe.parent().map(Path::to_path_buf)
+}
+
+fn source_trees() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = env::current_dir().into_iter().collect();
+    if let Some(dir) = exe_dir() {
+        roots.extend(dir.ancestors().map(Path::to_path_buf));
+    }
+    let mut trees: Vec<PathBuf> = Vec::new();
+    for tree in roots.iter().map(|root| libs_under(root)) {
+        if !trees.contains(&tree) {
+            trees.push(tree);
         }
     }
-    let dirs = search_dirs();
-    dirs.iter()
-        .find(|dir| is_complete_home(dir))
-        .or_else(|| dirs.iter().find(|dir| dir.join(BOOTSTRAP_NAME).is_file()))
-        .map(|dir| dir.join(BOOTSTRAP_NAME))
+    trees
 }
 
-/// Every directory that may hold an engine home, in preference order.
-fn search_dirs() -> Vec<PathBuf> {
-    gradle_output_dirs()
-        .into_iter()
-        .chain(home_dir().ok())
-        .chain(bundle_dirs())
-        .collect()
+fn bundle_dirs() -> Vec<PathBuf> {
+    exe_dir().map(|dir| vec![dir.join("engine"), dir]).unwrap_or_default()
 }
 
-fn is_complete_home(dir: &Path) -> bool {
+fn is_complete(dir: &Path) -> bool {
     dir.join(BOOTSTRAP_NAME).is_file() && installed_engine_jar(dir).is_some()
 }
 
-/// Make an engine home usable for injection, downloading what is missing or
-/// superseded. Returns the directory the bootstrap will be loaded from.
-///
-/// One catalog fetch covers all three artifacts, so they can only ever be
-/// installed from the same release — the bootstrap cannot drift behind the
-/// engine jar that has to run on it.
+pub fn find_bootstrap() -> Option<PathBuf> {
+    Layout::discover_without_home().bootstrap()
+}
+
+pub fn resolved_home() -> Option<PathBuf> {
+    find_bootstrap()?.parent().map(Path::to_path_buf)
+}
+
 pub async fn ensure(
-    client: &reqwest::Client,
+    client: &Client,
     cfg: &PluginsConfig,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<PathBuf> {
-    if let Some(dir) = source_tree_home() {
-        log::info!("Engine home resolved to the source tree at {}", dir.display());
-        return Ok(dir);
+    let layout = Layout::discover()?;
+    if let Some(home) = layout.ready_made_home() {
+        log::info!("Using the engine in {}", home.display());
+        return Ok(home);
     }
-
-    let home = home_dir()?;
-    std::fs::create_dir_all(&home)
-        .with_context(|| format!("Failed to create {}", home.display()))?;
-    discard_displaced(&home);
-
     let catalog = match plugins::fetch_catalog(client, cfg).await {
         Ok(catalog) => Some(catalog),
         Err(e) => {
-            log::warn!("Engine update check failed ({}); using what is already installed", e);
+            log::warn!("Could not check the engine release ({e:#}); using what is installed");
             None
         }
     };
-
-    // No tag means a platform the pipeline publishes no bootstrap for, which
-    // leaves the bootstrap to whatever shipped beside the launcher rather than
-    // installing another platform's.
-    let bootstrap = catalog
-        .as_ref()
-        .zip(plugins::platform_tag())
-        .and_then(|(catalog, platform)| catalog.bootstrap_for(platform));
-    ensure_pinned(client, bootstrap, BOOTSTRAP_NAME, &home, progress).await?;
-    let supervisor = catalog.as_ref().and_then(|c| c.supervisor.as_ref());
-    ensure_pinned(client, supervisor, SUPERVISOR_JAR, &home, progress).await?;
-    ensure_engine_jar(client, catalog.as_ref(), &home, progress).await?;
-
-    Ok(home)
+    provision(client, catalog.as_ref(), &layout, progress).await?;
+    Ok(layout.installed)
 }
 
-/// Keep a fixed-name engine-home file in step with the release.
-///
-/// The bootstrap and the supervisor install under the names the injector and the
-/// bootstrap resolve by, so their version cannot live in the filename the way the
-/// engine jar's does — the published checksum is what identifies them. Nothing to
-/// compare against (a release with no manifest, or a platform the pipeline does
-/// not build) falls back to the copy that shipped beside the launcher.
-async fn ensure_pinned(
-    client: &reqwest::Client,
-    artifact: Option<&ReleaseArtifact>,
+async fn provision(
+    client: &Client,
+    catalog: Option<&Catalog>,
+    layout: &Layout,
+    progress: &(dyn Fn(String) + Sync),
+) -> Result<()> {
+    fs::create_dir_all(&layout.installed).with_context(|| format!("Failed to create {}", layout.installed.display()))?;
+    sweep_superseded(&layout.installed);
+    let bootstrap = catalog.zip(plugins::platform_tag()).and_then(|(c, platform)| c.bootstrap_for(platform));
+    install_fixed(client, bootstrap, BOOTSTRAP_NAME, layout, progress).await?;
+    let supervisor = catalog.and_then(|c| c.supervisor.as_ref());
+    install_fixed(client, supervisor, SUPERVISOR_NAME, layout, progress).await?;
+    install_engine_jar(client, catalog, &layout.installed, progress).await
+}
+
+async fn install_fixed(
+    client: &Client,
+    entry: Option<&ReleaseArtifact>,
+    name: &str,
+    layout: &Layout,
+    progress: &(dyn Fn(String) + Sync),
+) -> Result<()> {
+    let target = layout.installed.join(name);
+    let Some(entry) = entry.filter(|e| !e.sha256.trim().is_empty()) else {
+        return install_from_seed(name, layout);
+    };
+    if file_digest(&target).is_some_and(|digest| digest.eq_ignore_ascii_case(entry.sha256.trim())) {
+        return Ok(());
+    }
+    if let Some(seed) = layout.seed_with_digest(name, &entry.sha256) {
+        return copy_into_place(&seed, &target);
+    }
+    progress(format!("Updating {name}..."));
+    match fetch_fixed(client, entry, name, &layout.installed, progress).await {
+        Ok(()) => Ok(()),
+        Err(e) if target.is_file() => {
+            log::warn!("Could not update {name} ({e:#}); keeping the installed copy");
+            Ok(())
+        }
+        Err(e) => {
+            log::warn!("Could not download {name} ({e:#}); looking for a copy beside the launcher");
+            install_from_seed(name, layout)
+        }
+    }
+}
+
+async fn fetch_fixed(
+    client: &Client,
+    entry: &ReleaseArtifact,
     name: &str,
     home: &Path,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<()> {
-    let Some(artifact) = artifact.filter(|a| !a.sha256.is_empty()) else {
-        return stage(name, home);
-    };
+    let fetch = Fetch { url: &entry.url, file: name, sha256: &entry.sha256, label: name, size_hint: entry.size };
+    let temp = download::to_temp(client, &fetch, home, progress).await?;
+    replace_with(temp.path(), &home.join(name))
+}
 
-    let target = home.join(name);
-    if file_sha256(&target).is_some_and(|sha| sha.eq_ignore_ascii_case(&artifact.sha256)) {
-        return Ok(());
-    }
-
-    // A bundle that already carries the release's own copy makes the download
-    // pure waste — and is the whole install on a machine that just unpacked one.
-    if let Some(bytes) = bundled_copy_of(name, &artifact.sha256) {
-        log::info!("Installing {} {} from the bundle", name, artifact.version);
-        return replace(&target, &bytes);
-    }
-
-    progress(format!("Updating {}...", name));
-    match download_verified(client, artifact).await {
-        Ok(bytes) => {
-            log::info!("Installing {} {}", name, artifact.version);
-            replace(&target, &bytes)
-        }
-        // An install that already has the file keeps running on it; only a home
-        // that has nothing at all is actually broken by a failed download.
-        Err(e) if target.is_file() => {
-            log::warn!("Could not update {} ({}); keeping the installed one", name, e);
-            Ok(())
-        }
-        Err(e) => {
-            log::warn!("Could not download {} ({}); falling back to the bundle", name, e);
-            stage(name, home)
-        }
+fn install_from_seed(name: &str, layout: &Layout) -> Result<()> {
+    let target = layout.installed.join(name);
+    match layout.seed_named(name) {
+        Some(seed) if same_bytes(&seed, &target) => Ok(()),
+        Some(seed) => copy_into_place(&seed, &target),
+        None if target.is_file() => Ok(()),
+        None => bail!(
+            "{name} was not found beside the launcher or in {}. Install the launcher from a release bundle, \
+             or build the engine with ./gradlew :client-plugin-engine:buildNativeBootstrap",
+            layout.installed.display()
+        ),
     }
 }
 
-/// A Gradle output directory that holds a complete engine — the developer case,
-/// where provisioning would only get in the way of the build/inject loop.
-fn source_tree_home() -> Option<PathBuf> {
-    gradle_output_dirs().into_iter().find(|dir| is_complete_home(dir))
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
-fn env_home() -> Option<PathBuf> {
-    let home = std::env::var("PROJECTX_HOME_DIR").ok()?;
-    if home.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(home))
-}
-
-/// `client-plugin-engine/build/libs`, resolved against the working directory and
-/// against every ancestor of the launcher executable (which sits in
-/// `client/launcher/target/<profile>/` in a source tree).
-fn gradle_output_dirs() -> Vec<PathBuf> {
-    let rel = Path::new("client-plugin-engine").join("build").join("libs");
-    let mut dirs = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join(&rel));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let mut dir = exe.parent();
-        while let Some(d) = dir {
-            dirs.push(d.join(&rel));
-            dir = d.parent();
-        }
-    }
-    dirs
-}
-
-/// Where a release bundle puts the pieces it ships: an `engine/` directory
-/// beside the launcher, or the launcher's own directory for a flat layout.
-fn bundle_dirs() -> Vec<PathBuf> {
-    let Ok(exe) = std::env::current_exe() else {
-        return Vec::new();
-    };
-    let Some(dir) = exe.parent() else {
-        return Vec::new();
-    };
-    vec![dir.join("engine"), dir.to_path_buf()]
-}
-
-/// The engine jar in `dir`, by the rule the supervisor itself applies: a `.jar`
-/// that is not the supervisor's own. Keeping the two definitions identical is
-/// what makes "the launcher installed it" and "the supervisor will load it" the
-/// same statement.
-pub fn installed_engine_jar(dir: &Path) -> Option<PathBuf> {
-    // Newest wins, not whatever the directory happens to list first. A leftover
-    // jar is supposed to be removed once its replacement lands, but a Windows
-    // file lock on the copy an injected client still has open defeats that - and
-    // then read_dir order alone decided which engine ran, which is how an old
-    // jar quietly outlived its replacement.
-    engine_jars(dir)
-        .into_iter()
-        .max_by(|a, b| jar_version(a).cmp(&jar_version(b)))
-}
-
-/// The resource an engine jar carries once it can load `.pxe` scripts.
-const ENCRYPTED_SCRIPTS_MARKER: &[u8] = b"projectx/capabilities/script-format-pxe1";
-/// The resource an engine jar carries once it downloads paid scripts into memory itself. Not a substring of the
-/// marker above, because [`jar_lists_entry`] matches by substring.
-const MEMORY_SCRIPTS_MARKER: &[u8] = b"projectx/capabilities/script-memory-only";
-
-type EncryptedScriptsProbe = (PathBuf, u64, Option<std::time::SystemTime>, bool);
-
-static ENCRYPTED_SCRIPTS_PROBE: std::sync::Mutex<Option<EncryptedScriptsProbe>> =
-    std::sync::Mutex::new(None);
-static MEMORY_SCRIPTS_PROBE: std::sync::Mutex<Option<EncryptedScriptsProbe>> =
-    std::sync::Mutex::new(None);
-
-/// Whether the engine an injection would use can load encrypted paid scripts.
-///
-/// An engine older than them would find nothing it can load, so its paid scripts
-/// would vanish. With no engine installed yet the answer is yes: the one
-/// [`ensure`] installs is the current release.
-pub fn engine_reads_encrypted_scripts() -> bool {
-    engine_has_marker(&ENCRYPTED_SCRIPTS_PROBE, ENCRYPTED_SCRIPTS_MARKER)
-}
-
-/// Whether the engine an injection would use fetches paid scripts into memory itself, so the launcher must not save
-/// them. An older engine needs the launcher to put them on disk, or they would vanish. With no engine installed yet
-/// the answer is yes: the one [`ensure`] installs is the current release.
-pub fn engine_keeps_scripts_in_memory() -> bool {
-    engine_has_marker(&MEMORY_SCRIPTS_PROBE, MEMORY_SCRIPTS_MARKER)
-}
-
-// Cached per jar, by path, size and modified time: the engine jar is large and this is asked per catalogue row.
-fn engine_has_marker(cache: &std::sync::Mutex<Option<EncryptedScriptsProbe>>, marker: &[u8]) -> bool {
-    let Some(jar) = resolved_home().and_then(|home| installed_engine_jar(&home)) else {
-        return true;
-    };
-    let meta = std::fs::metadata(&jar).ok();
-    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let modified = meta.and_then(|m| m.modified().ok());
-
-    let mut probe = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((path, l, m, answer)) = probe.as_ref() {
-        if *path == jar && *l == len && *m == modified {
-            return *answer;
-        }
-    }
-    let answer = jar_lists_entry(&jar, marker);
-    *probe = Some((jar, len, modified, answer));
-    answer
-}
-
-/// Whether `name` is an entry in the jar. Only the central directory is read when
-/// it can be found; the engine jar is far too large to read whole for one name.
-fn jar_lists_entry(jar: &Path, name: &[u8]) -> bool {
-    let haystack = central_directory(jar).or_else(|| std::fs::read(jar).ok());
-    haystack.is_some_and(|bytes| bytes.windows(name.len()).any(|w| w == name))
-}
-
-fn central_directory(jar: &Path) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    const EOCD: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
-    const ZIP64_LOCATOR: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
-    const ZIP64_EOCD: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
-    const EOCD_LEN: usize = 22;
-    const MAX_COMMENT: u64 = 0xFFFF;
-    const ZIP64_LOCATOR_LEN: usize = 20;
-
-    let u32_at = |b: &[u8], i: usize| b.get(i..i + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()) as u64);
-    let u64_at = |b: &[u8], i: usize| b.get(i..i + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()));
-
-    let mut file = std::fs::File::open(jar).ok()?;
-    let len = file.metadata().ok()?.len();
-    let tail_len = len.min(EOCD_LEN as u64 + MAX_COMMENT + ZIP64_LOCATOR_LEN as u64);
-    file.seek(SeekFrom::Start(len - tail_len)).ok()?;
-    let mut tail = vec![0u8; tail_len as usize];
-    file.read_exact(&mut tail).ok()?;
-
-    let eocd = (0..=tail.len().checked_sub(EOCD_LEN)?)
-        .rev()
-        .find(|&i| tail[i..i + 4] == EOCD)?;
-    let (mut size, mut offset) = (u32_at(&tail, eocd + 12)?, u32_at(&tail, eocd + 16)?);
-
-    if size == 0xFFFF_FFFF || offset == 0xFFFF_FFFF {
-        let locator = eocd.checked_sub(ZIP64_LOCATOR_LEN)?;
-        if tail[locator..locator + 4] != ZIP64_LOCATOR {
-            return None;
-        }
-        file.seek(SeekFrom::Start(u64_at(&tail, locator + 8)?)).ok()?;
-        let mut record = [0u8; 56];
-        file.read_exact(&mut record).ok()?;
-        if record[..4] != ZIP64_EOCD {
-            return None;
-        }
-        size = u64_at(&record, 40)?;
-        offset = u64_at(&record, 48)?;
-    }
-
-    if offset.checked_add(size)? > len {
-        return None;
-    }
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut directory = vec![0u8; usize::try_from(size).ok()?];
-    file.read_exact(&mut directory).ok()?;
-    Some(directory)
-}
-
-/// The version in `projectx-engine-<version>.jar`, as numbers so 1.0.34 beats
-/// 1.0.9. A name that carries none sorts lowest, which keeps a published jar
-/// ahead of anything hand-dropped beside it.
-fn jar_version(path: &Path) -> Vec<u64> {
-    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
-        return Vec::new();
-    };
-    let stem = name.trim_end_matches(".jar");
-    let Some(version) = stem.rsplit_once('-').map(|(_, v)| v) else {
-        return Vec::new();
-    };
-    let parts: Vec<u64> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
-    if version.split('.').all(|p| p.parse::<u64>().is_ok()) && !parts.is_empty() {
-        parts
-    } else {
-        Vec::new()
-    }
-}
-
-fn engine_jars(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                .is_some_and(|n| n.ends_with(".jar") && !n.starts_with("projectx-supervisor"))
-        })
-        .collect()
-}
-
-/// Copy `name` from the bundle into `home` unless the bytes already match — the
-/// fallback for a file the release cannot vouch for, where the launcher's own
-/// download is the only version statement available.
-///
-/// A file already in `home` with no bundled counterpart is left as it is — an
-/// installed engine must keep working when the launcher is run from elsewhere.
-fn stage(name: &str, home: &Path) -> Result<()> {
-    let target = home.join(name);
-    let source = bundle_dirs()
-        .into_iter()
-        .chain(gradle_output_dirs())
-        .map(|dir| dir.join(name))
-        .find(|c| c.is_file());
-
-    let Some(source) = source else {
-        if target.is_file() {
-            return Ok(());
-        }
-        bail!(
-            "{} was not found beside the launcher or in {}. Install the launcher from a \
-             release bundle, or build the engine with \
-             `./gradlew :client-plugin-engine:buildNativeBootstrap`.",
-            name,
-            home.display()
-        );
-    };
-
-    let bytes = std::fs::read(&source)
-        .with_context(|| format!("Failed to read {}", source.display()))?;
-    if std::fs::read(&target).map(|old| old == bytes).unwrap_or(false) {
-        return Ok(());
-    }
-    std::fs::write(&target, &bytes)
-        .with_context(|| format!("Failed to write {}", target.display()))?;
-    log::info!("Staged {} into {}", name, home.display());
+fn copy_into_place(source: &Path, target: &Path) -> Result<()> {
+    let dir = target.parent().ok_or_else(|| anyhow!("{} has no folder", target.display()))?;
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = TempFile::beside(dir, &name);
+    fs::copy(source, temp.path()).with_context(|| format!("Could not copy {}", source.display()))?;
+    replace_with(temp.path(), target)?;
+    log::info!("Installed {} from {}", name, source.display());
     Ok(())
 }
 
-/// Download the engine shadow jar into `home` when the installed one is absent
-/// or superseded. A release that cannot be reached is not fatal for an install
-/// that already has a jar — it just cannot be updated right now.
-async fn ensure_engine_jar(
-    client: &reqwest::Client,
+fn superseded_path(target: &Path) -> PathBuf {
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    target.with_file_name(format!("{name}{SUPERSEDED_SUFFIX}"))
+}
+
+fn replace_with(staged: &Path, target: &Path) -> Result<()> {
+    let refused = match fs::rename(staged, target) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    if !target.exists() {
+        return Err(anyhow!(refused)).with_context(|| format!("Could not put {} in place", target.display()));
+    }
+    let displaced = superseded_path(target);
+    let _ = fs::remove_file(&displaced);
+    fs::rename(target, &displaced).map_err(|e| in_use(target, e))?;
+    if let Err(e) = fs::rename(staged, target) {
+        let _ = fs::rename(&displaced, target);
+        return Err(in_use(target, e));
+    }
+    Ok(())
+}
+
+fn in_use(target: &Path, error: io::Error) -> anyhow::Error {
+    anyhow!(
+        "{} could not be replaced because a running game client is using it. Close the game client and try again ({error})",
+        target.display()
+    )
+}
+
+fn sweep_superseded(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(SUPERSEDED_SUFFIX)) {
+            match fs::remove_file(&path) {
+                Ok(()) => log::info!("Removed {}", path.display()),
+                Err(e) => log::debug!("{} is still in use: {}", path.display(), e),
+            }
+        }
+    }
+}
+
+async fn install_engine_jar(
+    client: &Client,
     catalog: Option<&Catalog>,
     home: &Path,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<()> {
     let installed = installed_engine_jar(home);
-
     let Some(catalog) = catalog else {
+        return installed.map(|_| ()).ok_or_else(|| anyhow!("Could not reach the release that publishes the engine jar"));
+    };
+    let Some(entry) = &catalog.engine else {
         if installed.is_some() {
+            log::warn!("Release {} publishes no engine jar; keeping the installed one", catalog.release_tag);
             return Ok(());
         }
-        bail!("Could not reach the release that publishes the engine jar");
+        bail!("Release {} publishes no engine jar", catalog.release_tag);
     };
-
-    let Some(artifact) = catalog.engine.as_ref() else {
-        if installed.is_some() {
-            log::warn!("The current release publishes no engine jar; keeping the installed one");
-            return Ok(());
-        }
-        bail!("The current release publishes no engine jar, so the engine cannot be installed");
-    };
-
-    if installed
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .is_some_and(|n| n.to_string_lossy() == artifact.file)
-    {
+    if installed.as_deref().and_then(Path::file_name).is_some_and(|name| name.to_string_lossy() == entry.file) {
         return Ok(());
     }
-
-    download_to(client, artifact, home, "engine", progress).await?;
-
-    // One engine jar, always: the supervisor picks whichever it likes best out of
-    // whatever is in the home, so a leftover would decide the engine version.
-    for stale in engine_jars(home) {
-        if stale.file_name().is_some_and(|n| n.to_string_lossy() == artifact.file) {
-            continue;
-        }
-        match std::fs::remove_file(&stale) {
-            Ok(()) => log::info!("Removed superseded {}", stale.display()),
-            Err(e) => log::warn!("Could not remove superseded {}: {}", stale.display(), e),
-        }
+    if entry.sha256.trim().is_empty() {
+        log::warn!("{} has no published checksum; installing it unverified", entry.file);
     }
+    download_to(client, entry, home, "engine", progress).await?;
+    remove_other_engine_jars(home, &entry.file);
     Ok(())
 }
 
-/// Stream a release artifact to a temp file beside its target, verifying it on the way: the large ones are
-/// wasteful to hold in memory, and a partial download left under the real name would be used and fail
-/// confusingly.
+fn remove_other_engine_jars(home: &Path, keep: &str) {
+    for name in engine_jar_names(home).into_iter().filter(|name| name != keep) {
+        if let Err(e) = fs::remove_file(home.join(&name)) {
+            log::warn!("Could not remove the old engine {name}: {e}");
+        }
+    }
+}
+
+fn is_engine_jar(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".jar") && !lower.starts_with("projectx-supervisor")
+}
+
+fn engine_jar_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_engine_jar(name))
+        .collect()
+}
+
+fn jar_version(name: &str) -> Option<Vec<u64>> {
+    let stem = &name[..name.len().checked_sub(4)?];
+    let (_, version) = stem.rsplit_once('-')?;
+    version.split('.').map(|part| part.parse::<u64>().ok()).collect()
+}
+
+pub fn installed_engine_jar(dir: &Path) -> Option<PathBuf> {
+    engine_jar_names(dir)
+        .into_iter()
+        .max_by(|a, b| jar_version(a).cmp(&jar_version(b)).then_with(|| a.cmp(b)))
+        .map(|name| dir.join(name))
+}
+
+pub fn engine_reads_encrypted_scripts() -> bool {
+    current_engine_lists(PXE_MARKER)
+}
+
+pub fn engine_keeps_scripts_in_memory() -> bool {
+    current_engine_lists(MEMORY_MARKER)
+}
+
+fn current_engine_lists(marker: &'static str) -> bool {
+    match resolved_home().and_then(|home| installed_engine_jar(&home)) {
+        Some(jar) => jar_lists_cached(&jar, marker),
+        None => true,
+    }
+}
+
+type ProbeKey = (PathBuf, &'static str);
+type ProbeStamp = (u64, Option<SystemTime>);
+
+fn jar_lists_cached(jar: &Path, marker: &'static str) -> bool {
+    static PROBES: Mutex<Option<HashMap<ProbeKey, (ProbeStamp, bool)>>> = Mutex::new(None);
+    let stamp = fs::metadata(jar).map(|m| (m.len(), m.modified().ok())).unwrap_or((0, None));
+    let key = (jar.to_path_buf(), marker);
+    let mut probes = PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    let probes = probes.get_or_insert_with(HashMap::new);
+    if let Some((cached_stamp, answer)) = probes.get(&key) {
+        if *cached_stamp == stamp {
+            return *answer;
+        }
+    }
+    let answer = jar_lists(jar, marker);
+    probes.insert(key, (stamp, answer));
+    answer
+}
+
+fn jar_lists(jar: &Path, marker: &str) -> bool {
+    let archive = File::open(jar).ok().and_then(|file| ZipArchive::new(file).ok());
+    match archive {
+        Some(archive) => archive.file_names().any(|name| name.is_ok_and(|name| name == marker)),
+        None => fs::read(jar).is_ok_and(|bytes| bytes.windows(marker.len()).any(|w| w == marker.as_bytes())),
+    }
+}
+
+fn file_digest(path: &Path) -> Option<String> {
+    fs::read(path).ok().map(|bytes| hex(&Sha256::digest(&bytes)))
+}
+
 pub(crate) async fn download_to(
-    client: &reqwest::Client,
+    client: &Client,
     artifact: &ReleaseArtifact,
     dir: &Path,
     label: &str,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-    use tokio::io::AsyncWriteExt;
-
+    if artifact.file.is_empty() || artifact.file.contains(['/', '\\']) || artifact.file.starts_with('.') {
+        bail!("refusing to download {:?}: it is not a plain file name", artifact.file);
+    }
+    fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
     let target = dir.join(&artifact.file);
-    let temp = dir.join(format!(".{}.part", artifact.file));
-
-    log::info!(
-        "Installing {} {} ({})",
+    let fetch = Fetch {
+        url: &artifact.url,
+        file: &artifact.file,
+        sha256: &artifact.sha256,
         label,
-        if artifact.version.is_empty() { "build" } else { artifact.version.as_str() },
-        artifact.file
-    );
-
-    let mut response = client
-        .get(&artifact.url)
-        .timeout(crate::HTTP_DOWNLOAD_TIMEOUT)
-        .send()
-        .await
-        .with_context(|| format!("Failed to download {}", artifact.file))?;
-    if !response.status().is_success() {
-        bail!("Download of {} returned {}", artifact.file, response.status());
-    }
-
-    let total = response.content_length().unwrap_or(artifact.size);
-    let mut file = tokio::fs::File::create(&temp)
-        .await
-        .with_context(|| format!("Failed to create {}", temp.display()))?;
-    let mut hasher = Sha256::new();
-    let mut written: u64 = 0;
-    let mut last_reported = 0u64;
-
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .with_context(|| format!("Download of {} interrupted", artifact.file))?
-    {
-        hasher.update(&chunk);
-        file.write_all(&chunk)
-            .await
-            .with_context(|| format!("Failed to write {}", temp.display()))?;
-        written += chunk.len() as u64;
-        if written - last_reported >= PROGRESS_STEP_BYTES {
-            last_reported = written;
-            progress(format!("Downloading {}... {}", label, progress_text(written, total)));
-        }
-    }
-    file.flush().await.ok();
-    drop(file);
-
-    if !artifact.sha256.is_empty() {
-        let actual = hex(hasher.finalize().as_slice());
-        if !actual.eq_ignore_ascii_case(&artifact.sha256) {
-            let _ = std::fs::remove_file(&temp);
-            bail!(
-                "Checksum mismatch for {} (expected {}, got {})",
-                artifact.file,
-                artifact.sha256,
-                actual
-            );
-        }
-    }
-
-    std::fs::rename(&temp, &target).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        anyhow!("Failed to install {}: {}", target.display(), e)
-    })?;
-    log::info!("Installed {} {}", label, target.display());
-    Ok(target)
-}
-
-const PROGRESS_STEP_BYTES: u64 = 8 * 1024 * 1024;
-
-fn progress_text(written: u64, total: u64) -> String {
-    let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
-    if total > 0 {
-        format!("{:.0} MB of {:.0} MB", mib(written), mib(total))
-    } else {
-        format!("{:.0} MB", mib(written))
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    hex(Sha256::digest(bytes).as_slice())
-}
-
-fn file_sha256(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|bytes| sha256_hex(&bytes))
-}
-
-/// A copy of `name` shipped beside the launcher (or left by a Gradle build)
-/// whose contents are exactly what the release publishes.
-fn bundled_copy_of(name: &str, sha256: &str) -> Option<Vec<u8>> {
-    bundle_dirs()
-        .into_iter()
-        .chain(gradle_output_dirs())
-        .filter_map(|dir| std::fs::read(dir.join(name)).ok())
-        .find(|bytes| sha256_hex(bytes).eq_ignore_ascii_case(sha256))
-}
-
-async fn download_verified(
-    client: &reqwest::Client,
-    artifact: &ReleaseArtifact,
-) -> Result<Vec<u8>> {
-    let response = client
-        .get(&artifact.url)
-        .timeout(crate::HTTP_DOWNLOAD_TIMEOUT)
-        .send()
-        .await
-        .with_context(|| format!("Failed to download {}", artifact.file))?;
-    if !response.status().is_success() {
-        bail!("Download of {} returned {}", artifact.file, response.status());
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .with_context(|| format!("Failed to read {}", artifact.file))?;
-
-    let actual = sha256_hex(&bytes);
-    if !actual.eq_ignore_ascii_case(&artifact.sha256) {
-        bail!(
-            "Checksum mismatch for {} (expected {}, got {})",
-            artifact.file,
-            artifact.sha256,
-            actual
-        );
-    }
-    Ok(bytes.to_vec())
-}
-
-/// Suffix for a file moved out of the way because it could not be overwritten.
-const DISPLACED_SUFFIX: &str = ".superseded";
-
-/// Write `bytes` to `target` atomically, replacing whatever is there.
-///
-/// Windows refuses to overwrite a DLL that is mapped into a running client, so a
-/// target that will not yield is renamed aside instead: the new file lands under
-/// the real name for the next inject, and the displaced one is swept on the next
-/// run, once nothing holds it.
-fn replace(target: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = target.parent().unwrap_or_else(|| Path::new("."));
-    let name = target.file_name().unwrap_or_default().to_string_lossy().to_string();
-    let temp = dir.join(format!(".{}.part", name));
-
-    std::fs::write(&temp, bytes)
-        .with_context(|| format!("Failed to write {}", temp.display()))?;
-
-    if std::fs::rename(&temp, target).is_ok() {
-        return Ok(());
-    }
-
-    let displaced = dir.join(format!("{}{}", name, DISPLACED_SUFFIX));
-    let _ = std::fs::remove_file(&displaced);
-    if let Err(e) = std::fs::rename(target, &displaced) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(anyhow!("Failed to replace {}: {}", target.display(), e));
-    }
-    std::fs::rename(&temp, target).map_err(|e| {
-        let _ = std::fs::rename(&displaced, target);
-        let _ = std::fs::remove_file(&temp);
-        anyhow!("Failed to install {}: {}", target.display(), e)
-    })
-}
-
-/// Delete files an earlier update had to rename aside because they were still
-/// mapped into a client.
-fn discard_displaced(home: &Path) {
-    let Ok(entries) = std::fs::read_dir(home) else {
-        return;
+        size_hint: artifact.size,
     };
-    for path in entries.flatten().map(|e| e.path()) {
-        if path.to_string_lossy().ends_with(DISPLACED_SUFFIX) {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
+    let temp = download::to_temp(client, &fetch, dir, progress).await?;
+    temp.persist(&target).with_context(|| format!("Could not put {} in place", target.display()))?;
+    Ok(target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{closed_port, scratch_dir, serve, Reply};
+    use std::io::Write;
+    use std::thread;
+    use std::time::Duration;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
 
-    /// A zip of empty stored entries, each holding `content`, optionally with a zip64 end record.
-    fn stored_zip(names: &[&str], content: &[u8], zip64: bool) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut central = Vec::new();
-        for name in names {
-            let offset = out.len() as u32;
-            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-            out.extend_from_slice(&(content.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(content.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(name.as_bytes());
-            out.extend_from_slice(content);
-
-            central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-            central.extend_from_slice(&(content.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(content.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            central.extend_from_slice(&[0; 12]);
-            central.extend_from_slice(&offset.to_le_bytes());
-            central.extend_from_slice(name.as_bytes());
+    fn jar_with(path: &Path, entries: &[(&str, &[u8])], large: bool) {
+        let mut zip = ZipWriter::new(fs::File::create(path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(large);
+        for (name, data) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
         }
-        let cd_offset = out.len() as u64;
-        let cd_size = central.len() as u64;
-        out.extend_from_slice(&central);
-        let count = names.len() as u16;
-        if zip64 {
-            let record_offset = out.len() as u64;
-            out.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
-            out.extend_from_slice(&44u64.to_le_bytes());
-            out.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-            out.extend_from_slice(&(count as u64).to_le_bytes());
-            out.extend_from_slice(&(count as u64).to_le_bytes());
-            out.extend_from_slice(&cd_size.to_le_bytes());
-            out.extend_from_slice(&cd_offset.to_le_bytes());
-            out.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07, 0, 0, 0, 0]);
-            out.extend_from_slice(&record_offset.to_le_bytes());
-            out.extend_from_slice(&1u32.to_le_bytes());
+        zip.finish().unwrap();
+    }
+
+    fn layout(root: &Path) -> Layout {
+        Layout {
+            env_home: None,
+            source_trees: vec![root.join("tree")],
+            installed: root.join("home"),
+            bundles: vec![root.join("bundle")],
         }
-        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        let (size, offset) = if zip64 { (u32::MAX, u32::MAX) } else { (cd_size as u32, cd_offset as u32) };
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out
     }
 
-    fn written(label: &str, bytes: &[u8]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("projectx-engine-marker-{}", label));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let jar = dir.join("projectx-engine-1.0.0.jar");
-        std::fs::write(&jar, bytes).unwrap();
-        jar
+    fn put(dir: &Path, name: &str, bytes: &[u8]) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(name), bytes).unwrap();
     }
 
-    #[test]
-    fn an_engine_jar_that_lists_the_marker_reads_encrypted_scripts() {
-        let names = ["com/projectx/A.class", "projectx/capabilities/script-format-pxe1"];
-        let jar = written("present", &stored_zip(&names, b"x", false));
-        assert!(jar_lists_entry(&jar, ENCRYPTED_SCRIPTS_MARKER));
-        assert!(central_directory(&jar).is_some());
-
-        let jar = written("zip64", &stored_zip(&names, b"x", true));
-        assert!(central_directory(&jar).is_some());
-        assert!(jar_lists_entry(&jar, ENCRYPTED_SCRIPTS_MARKER));
-    }
-
-    #[test]
-    fn an_older_engine_jar_does_not_read_encrypted_scripts() {
-        let jar = written("absent", &stored_zip(&["com/projectx/A.class"], b"x", false));
-        assert!(!jar_lists_entry(&jar, ENCRYPTED_SCRIPTS_MARKER));
-    }
-
-    /// The central directory is what is searched, so a name that only appears in some entry's bytes is no proof.
-    #[test]
-    fn the_marker_inside_an_entry_is_not_an_entry() {
-        let jar = written("content", &stored_zip(&["com/projectx/A.class"], ENCRYPTED_SCRIPTS_MARKER, false));
-        assert!(!jar_lists_entry(&jar, ENCRYPTED_SCRIPTS_MARKER));
-    }
-
-    #[test]
-    fn picks_the_engine_jar_and_never_the_supervisor() {
-        let dir = std::env::temp_dir().join("projectx-engine-jar-pick");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(SUPERVISOR_JAR), b"supervisor").unwrap();
-        std::fs::write(dir.join(BOOTSTRAP_NAME), b"native").unwrap();
-
-        assert!(installed_engine_jar(&dir).is_none());
-
-        std::fs::write(dir.join("projectx-engine-1.2.3.jar"), b"engine").unwrap();
-        let found = installed_engine_jar(&dir).expect("engine jar");
-        assert_eq!(found.file_name().unwrap(), "projectx-engine-1.2.3.jar");
-        assert_eq!(engine_jars(&dir).len(), 1);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A superseded jar the launcher could not delete - Windows holds it open
-    /// while a client is injected - must not outrank the one that replaced it,
-    /// whichever order the directory happens to list them in.
-    #[test]
-    fn picks_the_newest_engine_jar_beside_a_leftover() {
-        let dir = std::env::temp_dir().join("projectx-engine-jar-newest");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(SUPERVISOR_JAR), b"supervisor").unwrap();
-
-        // The older one is deliberately the larger, which is what size-based
-        // picking got wrong.
-        std::fs::write(dir.join("projectx-engine-1.0.31.jar"), vec![b'x'; 4096]).unwrap();
-        std::fs::write(dir.join("projectx-engine-1.0.34.jar"), b"small").unwrap();
-
-        let found = installed_engine_jar(&dir).expect("engine jar");
-        assert_eq!(found.file_name().unwrap(), "projectx-engine-1.0.34.jar");
-
-        // Numbers, not text: 1.0.9 must lose to 1.0.34.
-        std::fs::write(dir.join("projectx-engine-1.0.9.jar"), b"older").unwrap();
-        let found = installed_engine_jar(&dir).expect("engine jar");
-        assert_eq!(found.file_name().unwrap(), "projectx-engine-1.0.34.jar");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_versionless_jar_never_outranks_a_published_one() {
-        let dir = std::env::temp_dir().join("projectx-engine-jar-versionless");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        std::fs::write(dir.join("engine.jar"), vec![b'x'; 8192]).unwrap();
-        std::fs::write(dir.join("projectx-engine-1.0.1.jar"), b"tiny").unwrap();
-
-        let found = installed_engine_jar(&dir).expect("engine jar");
-        assert_eq!(found.file_name().unwrap(), "projectx-engine-1.0.1.jar");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn published_artifact(bytes: &[u8]) -> ReleaseArtifact {
+    fn artifact(url: String, file: &str, bytes: &[u8]) -> ReleaseArtifact {
         ReleaseArtifact {
-            file: "libprojectxbootstrap-1.2.3.so".into(),
-            version: "1.2.3".into(),
-            // Unreachable on purpose: every case below must resolve without a
-            // download, so a request escaping to the network is a failure.
-            url: "http://127.0.0.1:1/never".into(),
-            sha256: sha256_hex(bytes),
+            file: file.into(),
+            version: String::new(),
+            url,
+            sha256: plugins::hex_digest(bytes),
             size: bytes.len() as u64,
-            platform: "linux-x86_64".into(),
+            platform: plugins::platform_tag().unwrap_or("any").into(),
         }
     }
 
-    /// The bootstrap and the supervisor install under fixed names, so the
-    /// published checksum — not a filename — is what decides staleness.
-    #[tokio::test]
-    async fn a_pinned_artifact_updates_only_when_its_checksum_differs() {
-        let home = std::env::temp_dir().join("projectx-engine-pinned");
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-
-        let client = reqwest::Client::new();
-        let progress = |_: String| {};
-        let published = b"the release's bootstrap".to_vec();
-        let artifact = published_artifact(&published);
-        let target = home.join(BOOTSTRAP_NAME);
-
-        std::fs::write(&target, &published).unwrap();
-        ensure_pinned(&client, Some(&artifact), BOOTSTRAP_NAME, &home, &progress)
-            .await
-            .expect("an up-to-date bootstrap needs no work");
-        assert_eq!(std::fs::read(&target).unwrap(), published);
-
-        // Stale bytes with the release unreachable: the installed one is kept
-        // rather than leaving the home with no bootstrap at all.
-        std::fs::write(&target, b"an older bootstrap").unwrap();
-        ensure_pinned(&client, Some(&artifact), BOOTSTRAP_NAME, &home, &progress)
-            .await
-            .expect("a failed update must not fail the launch");
-        assert_eq!(std::fs::read(&target).unwrap(), b"an older bootstrap");
-
-        let _ = std::fs::remove_dir_all(&home);
+    fn catalog(engine: Option<ReleaseArtifact>, bootstrap: Option<ReleaseArtifact>, supervisor: Option<ReleaseArtifact>) -> Catalog {
+        Catalog {
+            release_tag: "v9.0.0".into(),
+            launcher: Vec::new(),
+            engine,
+            supervisor,
+            bootstrap: bootstrap.into_iter().collect(),
+            navpath: Vec::new(),
+            navpath_map: None,
+            fetched_at: SystemTime::now(),
+        }
     }
 
     #[test]
-    fn a_displaced_file_is_swept_and_never_shadows_the_real_name() {
-        let home = std::env::temp_dir().join("projectx-engine-replace");
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+    fn markers_count_only_in_the_central_directory() {
+        let dir = scratch_dir("engine-markers");
+        for large in [false, true] {
+            let listed = dir.join(format!("listed-{large}.jar"));
+            jar_with(&listed, &[(PXE_MARKER, b""), ("a.class", b"x")], large);
+            assert!(jar_lists(&listed, PXE_MARKER), "zip64 {large}");
+            assert!(!jar_lists(&listed, MEMORY_MARKER));
+        }
+        let content_only = dir.join("content.jar");
+        jar_with(&content_only, &[("notes.txt", PXE_MARKER.as_bytes())], false);
+        assert!(!jar_lists(&content_only, PXE_MARKER));
+        assert!(!PXE_MARKER.contains(MEMORY_MARKER));
+    }
 
-        let target = home.join(BOOTSTRAP_NAME);
-        std::fs::write(&target, b"old").unwrap();
-        replace(&target, b"new").unwrap();
-        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    #[test]
+    fn the_probe_cache_follows_the_jar_on_disk() {
+        let dir = scratch_dir("engine-probe-cache");
+        let jar = dir.join("projectx-engine-1.0.0.jar");
+        jar_with(&jar, &[("a.class", b"x")], false);
+        assert!(!jar_lists_cached(&jar, PXE_MARKER));
+        thread::sleep(Duration::from_millis(20));
+        jar_with(&jar, &[(PXE_MARKER, b""), ("a.class", b"xy")], false);
+        assert!(jar_lists_cached(&jar, PXE_MARKER));
+    }
 
-        let displaced = home.join(format!("{}{}", BOOTSTRAP_NAME, DISPLACED_SUFFIX));
-        std::fs::write(&displaced, b"left behind by a locked overwrite").unwrap();
-        discard_displaced(&home);
-        assert!(!displaced.exists());
-        assert!(target.is_file());
-        // A displaced jar must never be mistaken for the engine's own.
-        assert!(installed_engine_jar(&home).is_none());
+    #[test]
+    fn the_engine_jar_is_the_newest_published_version() {
+        let dir = scratch_dir("engine-pick");
+        put(&dir, SUPERVISOR_NAME, b"s");
+        put(&dir, BOOTSTRAP_NAME, b"b");
+        assert_eq!(installed_engine_jar(&dir), None);
+        put(&dir, "projectx-engine-1.0.9.jar", &vec![0u8; 4096]);
+        put(&dir, "projectx-engine-1.0.34.jar", b"small");
+        put(&dir, "engine.jar", &vec![0u8; 8192]);
+        put(&dir, ".projectx-engine-2.0.0.jar.1.0.part", b"partial");
+        put(&dir, "projectx-engine-3.0.0.jar.superseded", b"old");
+        assert_eq!(installed_engine_jar(&dir).unwrap().file_name().unwrap(), "projectx-engine-1.0.34.jar");
+    }
 
-        let _ = std::fs::remove_dir_all(&home);
+    #[test]
+    fn a_complete_folder_beats_a_bootstrap_only_one_and_a_tree_beats_the_home() {
+        let root = scratch_dir("engine-find");
+        let layout = layout(&root);
+        assert_eq!(layout.bootstrap(), None);
+        put(&root.join("tree"), BOOTSTRAP_NAME, b"b");
+        put(&root.join("home"), BOOTSTRAP_NAME, b"b");
+        put(&root.join("home"), "projectx-engine-1.0.0.jar", b"j");
+        assert_eq!(layout.bootstrap(), Some(root.join("home").join(BOOTSTRAP_NAME)));
+        put(&root.join("tree"), "projectx-engine-0.1.0.jar", b"j");
+        assert_eq!(layout.bootstrap(), Some(root.join("tree").join(BOOTSTRAP_NAME)));
+        assert_eq!(layout.ready_made_home(), Some(root.join("tree")));
+
+        let env = Layout { env_home: Some(root.join("env")), ..super::tests::layout(&root) };
+        assert_eq!(env.bootstrap(), Some(root.join("env").join(BOOTSTRAP_NAME)));
+        assert_eq!(env.ready_made_home(), Some(root.join("env")));
+    }
+
+    #[test]
+    fn a_bootstrap_only_folder_is_used_when_nothing_is_complete() {
+        let root = scratch_dir("engine-find-partial");
+        put(&root.join("bundle"), BOOTSTRAP_NAME, b"b");
+        assert_eq!(layout(&root).bootstrap(), Some(root.join("bundle").join(BOOTSTRAP_NAME)));
+        assert_eq!(layout(&root).ready_made_home(), None);
+    }
+
+    #[test]
+    fn replacing_a_file_writes_the_new_bytes_and_sweeps_leftovers() {
+        let dir = scratch_dir("engine-replace");
+        put(&dir, BOOTSTRAP_NAME, b"old");
+        put(&dir, "staged", b"new");
+        replace_with(&dir.join("staged"), &dir.join(BOOTSTRAP_NAME)).unwrap();
+        assert_eq!(fs::read(dir.join(BOOTSTRAP_NAME)).unwrap(), b"new");
+        put(&dir, "projectx-engine-5.0.0.jar.superseded", b"displaced");
+        assert_eq!(installed_engine_jar(&dir), None);
+        sweep_superseded(&dir);
+        assert!(!dir.join("projectx-engine-5.0.0.jar.superseded").exists());
+        assert!(dir.join(BOOTSTRAP_NAME).exists());
+    }
+
+    #[tokio::test]
+    async fn matching_installed_bytes_need_nothing_and_stale_bytes_survive_an_outage() {
+        let root = scratch_dir("engine-fixed-offline");
+        let layout = layout(&root);
+        put(&layout.installed, SUPERVISOR_NAME, b"current");
+        let unreachable = format!("http://127.0.0.1:{}/s", closed_port());
+        let entry = artifact(unreachable.clone(), SUPERVISOR_NAME, b"current");
+        install_fixed(&Client::new(), Some(&entry), SUPERVISOR_NAME, &layout, &|_| {}).await.unwrap();
+        let newer = artifact(unreachable, SUPERVISOR_NAME, b"newer");
+        install_fixed(&Client::new(), Some(&newer), SUPERVISOR_NAME, &layout, &|_| {}).await.unwrap();
+        assert_eq!(fs::read(layout.installed.join(SUPERVISOR_NAME)).unwrap(), b"current");
+    }
+
+    #[tokio::test]
+    async fn a_matching_bundled_copy_installs_without_the_network() {
+        let root = scratch_dir("engine-fixed-seed");
+        let layout = layout(&root);
+        fs::create_dir_all(&layout.installed).unwrap();
+        put(&root.join("bundle"), BOOTSTRAP_NAME, b"bundled");
+        let server = serve(|_| Reply::status(500, ""));
+        let entry = artifact(server.url("/b"), BOOTSTRAP_NAME, b"bundled");
+        install_fixed(&Client::new(), Some(&entry), BOOTSTRAP_NAME, &layout, &|_| {}).await.unwrap();
+        assert_eq!(fs::read(layout.installed.join(BOOTSTRAP_NAME)).unwrap(), b"bundled");
+        assert!(server.hits().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_falls_back_to_the_bundle_and_nothing_anywhere_explains_itself() {
+        let root = scratch_dir("engine-fixed-fallback");
+        let layout = layout(&root);
+        fs::create_dir_all(&layout.installed).unwrap();
+        put(&root.join("bundle"), BOOTSTRAP_NAME, b"older bundle");
+        let unreachable = format!("http://127.0.0.1:{}/b", closed_port());
+        let entry = artifact(unreachable, BOOTSTRAP_NAME, b"release");
+        install_fixed(&Client::new(), Some(&entry), BOOTSTRAP_NAME, &layout, &|_| {}).await.unwrap();
+        assert_eq!(fs::read(layout.installed.join(BOOTSTRAP_NAME)).unwrap(), b"older bundle");
+
+        let error = install_fixed(&Client::new(), None, SUPERVISOR_NAME, &layout, &|_| {}).await.unwrap_err();
+        assert!(error.to_string().contains("buildNativeBootstrap"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_released_fixed_file_is_downloaded_verified_and_installed() {
+        let root = scratch_dir("engine-fixed-download");
+        let layout = layout(&root);
+        put(&layout.installed, SUPERVISOR_NAME, b"stale");
+        let server = serve(|_| Reply::ok(b"fresh supervisor".to_vec()));
+        let entry = artifact(server.url("/s"), SUPERVISOR_NAME, b"fresh supervisor");
+        let lines = Mutex::new(Vec::new());
+        install_fixed(&Client::new(), Some(&entry), SUPERVISOR_NAME, &layout, &|l| lines.lock().unwrap().push(l))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(layout.installed.join(SUPERVISOR_NAME)).unwrap(), b"fresh supervisor");
+        assert_eq!(lines.lock().unwrap()[0], format!("Updating {SUPERVISOR_NAME}..."));
+        let names: Vec<_> = fs::read_dir(&layout.installed).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_engine_jar_downloads_only_when_its_name_changes() {
+        let root = scratch_dir("engine-jar");
+        let home = root.join("home");
+        put(&home, "projectx-engine-1.0.0.jar", b"old");
+        let unreachable = format!("http://127.0.0.1:{}/e", closed_port());
+        let same = catalog(Some(artifact(unreachable, "projectx-engine-1.0.0.jar", b"x")), None, None);
+        install_engine_jar(&Client::new(), Some(&same), &home, &|_| {}).await.unwrap();
+
+        let server = serve(|_| Reply::ok(b"new engine".to_vec()));
+        let newer = catalog(Some(artifact(server.url("/e"), "projectx-engine-0.9.0.jar", b"new engine")), None, None);
+        install_engine_jar(&Client::new(), Some(&newer), &home, &|_| {}).await.unwrap();
+        assert_eq!(engine_jar_names(&home), vec!["projectx-engine-0.9.0.jar"]);
+
+        let tampered = catalog(Some(artifact(server.url("/e"), "projectx-engine-2.0.0.jar", b"other bytes")), None, None);
+        assert!(install_engine_jar(&Client::new(), Some(&tampered), &home, &|_| {}).await.is_err());
+        assert!(!home.join("projectx-engine-2.0.0.jar").exists());
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_release_the_engine_jar_must_already_be_installed() {
+        let root = scratch_dir("engine-jar-offline");
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let error = install_engine_jar(&Client::new(), None, &home, &|_| {}).await.unwrap_err();
+        assert!(error.to_string().contains("Could not reach the release"));
+        let empty = catalog(None, None, None);
+        assert!(install_engine_jar(&Client::new(), Some(&empty), &home, &|_| {}).await.is_err());
+        put(&home, "projectx-engine-1.0.0.jar", b"j");
+        install_engine_jar(&Client::new(), None, &home, &|_| {}).await.unwrap();
+        install_engine_jar(&Client::new(), Some(&empty), &home, &|_| {}).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_to_refuses_names_that_leave_the_folder() {
+        let dir = scratch_dir("engine-download-name");
+        let bad = ReleaseArtifact {
+            file: "../evil.jar".into(),
+            version: String::new(),
+            url: "http://127.0.0.1:1/x".into(),
+            sha256: String::new(),
+            size: 0,
+            platform: String::new(),
+        };
+        assert!(download_to(&Client::new(), &bad, &dir, "x", &|_| {}).await.is_err());
+    }
+
+    #[test]
+    fn versions_compare_numerically() {
+        assert!(jar_version("projectx-engine-1.0.34.jar") > jar_version("projectx-engine-1.0.9.jar"));
+        assert_eq!(jar_version("engine.jar"), None);
+        assert!(jar_version("projectx-engine-0.0.1.jar") > jar_version("engine.jar"));
     }
 }
