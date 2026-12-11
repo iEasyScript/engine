@@ -4,128 +4,72 @@ import com.projectx.game.nxt.entity.location.SceneObject
 import com.projectx.game.nxt.entity.npc.NPC
 import com.projectx.script.api.DangerZone
 import com.projectx.script.api.TileArea
-import world.gregs.voidps.collision.CollisionFlag
+import world.gregs.voidps.cache.type.data.LocType
 import world.gregs.voidps.collision.CollisionStrategies
 import world.gregs.voidps.collision.CollisionStrategy
-import world.gregs.voidps.collision.DirectionFlag
 import world.gregs.voidps.path.LineValidator
 import world.gregs.voidps.path.PathFinder
 import world.gregs.voidps.path.Route
 import world.gregs.voidps.path.toTiles
 import world.gregs.voidps.type.Tile
 import kotlin.math.abs
-import kotlin.math.max
 
 private const val DEFAULT_MAX_TURNS = 25
-private const val SEARCH_MAP_SIZE = 128
+private const val DEFAULT_SRC_SIZE = 1
+private const val DEFAULT_MOVE_NEAR = false
+private const val DEFAULT_SAFE_RADIUS = 10
+private const val SEARCH_WINDOW = 128
 
-@Suppress("NOTHING_TO_INLINE")
-internal inline fun getZoneIndex(x: Int, y: Int, z: Int): Int {
-    return (y shr 3) or ((x shr 3) shl 11) or (z shl 22)
-}
+fun routeToObject(tile: Tile, obj: SceneObject, maxTurns: Int = DEFAULT_MAX_TURNS, collision: CollisionStrategy = CollisionStrategies.NORMAL): Route =
+    routeToLoc(tile, obj.tile, obj.shape.id, obj.rotation.toInt(), obj.defs, maxTurns, collision)
 
-@Suppress("NOTHING_TO_INLINE")
-internal inline fun getIndexInZone(x: Int, y: Int): Int {
-    return (x and 0x7) or ((y and 0x7) shl 3)
-}
+fun routedDestination(tile: Tile, obj: SceneObject, maxTurns: Int = DEFAULT_MAX_TURNS, collision: CollisionStrategy = CollisionStrategies.NORMAL): Tile? =
+    routeToObject(tile, obj, maxTurns, collision).lastTile(tile.plane)
 
-fun routeToObject(tile: Tile, obj: SceneObject, maxTurns: Int = DEFAULT_MAX_TURNS, collision: CollisionStrategy = CollisionStrategies.NORMAL): Route {
-    val unrotated = obj.rotation == 0.toByte() || obj.rotation == 2.toByte()
-    return PathFinder(flags = WorldCollision.allFlags, useRouteBlockerFlags = true, moveNear = false)
-        .findPath(
-            tile.x, tile.y,
-            obj.tile.x, obj.tile.y,
-            tile.plane,
-            collision = collision,
-            srcSize = 1,
-            destWidth = if (unrotated) obj.defs.sizeX else obj.defs.sizeY,
-            destHeight = if (unrotated) obj.defs.sizeY else obj.defs.sizeX,
-            objRot = obj.rotation.toInt(),
-            objShape = obj.shape.id,
-            accessBitMask = if (obj.rotation != 0.toByte()) ((obj.defs.blockFlag shl obj.rotation.toInt()) and 0xF) + (obj.defs.blockFlag shr (4 - obj.rotation)) else obj.defs.blockFlag,
-            maxTurns = maxTurns
-        )
-}
-
-fun routedDestination(tile: Tile, obj: SceneObject, maxTurns: Int = DEFAULT_MAX_TURNS, collision: CollisionStrategy = CollisionStrategies.NORMAL) =
-    routeToObject(tile, obj, maxTurns, collision).toTiles(tile.plane).lastOrNull()
-
-fun routeToTile(
-    tile: Tile,
-    destination: Tile,
-    srcSize: Int = 1,
-    maxTurns: Int = DEFAULT_MAX_TURNS,
-    moveNear: Boolean = false
-): Route {
-    return PathFinder(flags = WorldCollision.allFlags, useRouteBlockerFlags = true, moveNear = moveNear)
-        .findPath(
-            tile.x, tile.y,
-            destination.x, destination.y,
-            tile.plane,
-            collision = CollisionStrategies.NORMAL,
-            srcSize = srcSize,
-            destWidth = 1,
-            destHeight = 1,
-            maxTurns = maxTurns
-        )
-}
+fun routeToTile(tile: Tile, destination: Tile, srcSize: Int = DEFAULT_SRC_SIZE, maxTurns: Int = DEFAULT_MAX_TURNS, moveNear: Boolean = DEFAULT_MOVE_NEAR): Route =
+    worldPathFinder(moveNear).findPath(
+        srcX = tile.x,
+        srcY = tile.y,
+        destX = destination.x,
+        destY = destination.y,
+        z = tile.plane,
+        srcSize = srcSize,
+        maxTurns = maxTurns,
+    )
 
 fun routeToNPC(tile: Tile, npc: NPC, maxTurns: Int = DEFAULT_MAX_TURNS): Route {
-    return PathFinder(flags = WorldCollision.allFlags, useRouteBlockerFlags = true, moveNear = false)
-        .findPath(
-            tile.x, tile.y,
-            npc.tile.x, npc.tile.y,
-            tile.plane,
-            collision = CollisionStrategies.NORMAL,
-            srcSize = 1,
-            destWidth = npc.getDef().size,
-            destHeight = npc.getDef().size,
-            maxTurns = maxTurns
-        )
+    val target = npc.tile
+    val size = npc.getDef().size
+    return worldPathFinder(moveNear = false).findPath(
+        srcX = tile.x,
+        srcY = tile.y,
+        destX = target.x,
+        destY = target.y,
+        z = tile.plane,
+        destWidth = size,
+        destHeight = size,
+        maxTurns = maxTurns,
+    )
 }
 
 fun hasLineOfSight(src: Tile, srcSize: Int, dst: Tile, dstSize: Int): Boolean {
     if (src.plane != dst.plane) return false
-    return LineValidator(SEARCH_MAP_SIZE, WorldCollision.allFlags)
+    return LineValidator(searchMapSize = SEARCH_WINDOW, flags = WorldCollision.allFlags)
         .hasLineOfSight(src.x, src.y, src.plane, dst.x, dst.y, srcSize, dstSize, dstSize)
 }
 
-// Coordinate forms of the Tile-taking routes above: Tile is an inline value class, so those compile to mangled JVM names
-// Java cannot call. Each answers exactly as its Tile form does.
-
 @JvmOverloads
-fun routeToObject(
-    x: Int,
-    y: Int,
-    plane: Int,
-    obj: SceneObject,
-    maxTurns: Int = DEFAULT_MAX_TURNS,
-    collision: CollisionStrategy = CollisionStrategies.NORMAL,
-): Route = routeToObject(Tile.of(x, y, plane), obj, maxTurns, collision)
+fun routeToObject(x: Int, y: Int, plane: Int, obj: SceneObject, maxTurns: Int = DEFAULT_MAX_TURNS, collision: CollisionStrategy = CollisionStrategies.NORMAL): Route =
+    routeToObject(Tile.of(x, y, plane), obj, maxTurns, collision)
 
-/** The tile a walk from ([x], [y], [plane]) to [obj] ends on, or null when there is no route. */
 @JvmOverloads
 @JvmName("routedDestination")
-fun routedDestination(
-    x: Int,
-    y: Int,
-    plane: Int,
-    obj: SceneObject,
-    maxTurns: Int = DEFAULT_MAX_TURNS,
-    collision: CollisionStrategy = CollisionStrategies.NORMAL,
-): Tile? = routedDestination(Tile.of(x, y, plane), obj, maxTurns, collision)
+fun routedDestination(x: Int, y: Int, plane: Int, obj: SceneObject, maxTurns: Int = DEFAULT_MAX_TURNS, collision: CollisionStrategy = CollisionStrategies.NORMAL): Tile? =
+    routedDestination(Tile.of(x, y, plane), obj, maxTurns, collision)
 
 @JvmOverloads
-fun routeToTile(
-    fromX: Int,
-    fromY: Int,
-    plane: Int,
-    toX: Int,
-    toY: Int,
-    srcSize: Int = 1,
-    maxTurns: Int = DEFAULT_MAX_TURNS,
-    moveNear: Boolean = false,
-): Route = routeToTile(Tile.of(fromX, fromY, plane), Tile.of(toX, toY, plane), srcSize, maxTurns, moveNear)
+fun routeToTile(fromX: Int, fromY: Int, plane: Int, toX: Int, toY: Int, srcSize: Int = DEFAULT_SRC_SIZE, maxTurns: Int = DEFAULT_MAX_TURNS, moveNear: Boolean = DEFAULT_MOVE_NEAR): Route =
+    routeToTile(Tile.of(fromX, fromY, plane), Tile.of(toX, toY, plane), srcSize, maxTurns, moveNear)
 
 @JvmOverloads
 fun routeToNPC(x: Int, y: Int, plane: Int, npc: NPC, maxTurns: Int = DEFAULT_MAX_TURNS): Route =
@@ -134,26 +78,82 @@ fun routeToNPC(x: Int, y: Int, plane: Int, npc: NPC, maxTurns: Int = DEFAULT_MAX
 fun hasLineOfSight(srcX: Int, srcY: Int, plane: Int, srcSize: Int, dstX: Int, dstY: Int, dstSize: Int): Boolean =
     hasLineOfSight(Tile.of(srcX, srcY, plane), srcSize, Tile.of(dstX, dstY, plane), dstSize)
 
+/** The reachable tile nearest by walking that lies outside every danger zone, preferring tiles near [targetArea]. */
 fun findClosestSafeTile(
     srcX: Int,
     srcY: Int,
     z: Int,
     dangerZones: List<DangerZone>,
     targetArea: TileArea,
-    maxRadius: Int = 10,
-    srcSize: Int = 1,
-    collision: CollisionStrategy = CollisionStrategies.NORMAL
-): Tile? = SafeTileSearch(WorldCollision.allFlags).find(srcX, srcY, z, dangerZones, targetArea, maxRadius, srcSize, collision)
+    maxRadius: Int = DEFAULT_SAFE_RADIUS,
+    srcSize: Int = DEFAULT_SRC_SIZE,
+    collision: CollisionStrategy = CollisionStrategies.NORMAL,
+): Tile? = SafeTileSearch(WorldCollision.allFlags).find(srcX, srcY, z, dangerZones, targetArea, srcSize, maxRadius, collision)
 
-private class SafeTileSearch(private val flags: Array<IntArray?>) {
-    private val searchMapSize = SEARCH_MAP_SIZE
-    private val ringBufferSize = 4096
-    private val graphInfo = IntArray(searchMapSize * searchMapSize)
-    private val validLocalCoords = IntArray(ringBufferSize)
-    private var bufReaderIndex = 0
-    private var bufWriterIndex = 0
-    private var currLocalX = 0
-    private var currLocalY = 0
+internal fun getZoneIndex(x: Int, y: Int, z: Int): Int = (y shr 3) or ((x shr 3) shl 11) or (z shl 22)
+
+internal fun getIndexInZone(x: Int, y: Int): Int = (x and 7) or ((y and 7) shl 3)
+
+internal fun routeToLoc(
+    tile: Tile,
+    locTile: Tile,
+    shape: Int,
+    rotation: Int,
+    type: LocType,
+    maxTurns: Int = DEFAULT_MAX_TURNS,
+    collision: CollisionStrategy = CollisionStrategies.NORMAL,
+): Route {
+    val turned = rotation and 1 == 1
+    return worldPathFinder(moveNear = false).findPath(
+        srcX = tile.x,
+        srcY = tile.y,
+        destX = locTile.x,
+        destY = locTile.y,
+        z = tile.plane,
+        destWidth = if (turned) type.sizeY else type.sizeX,
+        destHeight = if (turned) type.sizeX else type.sizeY,
+        objRot = rotation,
+        objShape = shape,
+        accessBitMask = rotateAccessMask(type.blockFlag, rotation),
+        maxTurns = maxTurns,
+        collision = collision,
+    )
+}
+
+internal fun Route.lastTile(plane: Int): Tile? = toTiles(plane).lastOrNull()
+
+/** The loc's approach-side mask turned clockwise with the loc; at rotation 0 it is passed through untouched. */
+internal fun rotateAccessMask(blockFlag: Int, rotation: Int): Int {
+    val turns = rotation and 3
+    if (turns == 0) return blockFlag
+    val sides = blockFlag and 0xF
+    return ((sides shl turns) or (sides ushr (4 - turns))) and 0xF
+}
+
+private fun worldPathFinder(moveNear: Boolean): PathFinder =
+    PathFinder(flags = WorldCollision.allFlags, useRouteBlockerFlags = true, moveNear = moveNear)
+
+private class DangerCircle(val centerX: Int, val centerY: Int, val radius: Int)
+
+private class TargetRect(private val x: Int, private val y: Int, sizeX: Int, sizeY: Int) {
+    private val lastX = x + sizeX - 1
+    private val lastY = y + sizeY - 1
+
+    fun distanceSquared(tileX: Int, tileY: Int): Int {
+        val dx = gap(tileX, x, lastX)
+        val dy = gap(tileY, y, lastY)
+        return dx * dx + dy * dy
+    }
+
+    private fun gap(value: Int, low: Int, high: Int): Int = when {
+        value < low -> low - value
+        value > high -> value - high
+        else -> 0
+    }
+}
+
+/** Finds the reachable tile nearest by walking that lies outside every danger zone, preferring tiles near the target. */
+class SafeTileSearch(private val flags: Array<IntArray?>) {
 
     fun find(
         srcX: Int,
@@ -161,199 +161,112 @@ private class SafeTileSearch(private val flags: Array<IntArray?>) {
         z: Int,
         dangerZones: List<DangerZone>,
         targetArea: TileArea,
-        maxRadius: Int,
         srcSize: Int,
-        collision: CollisionStrategy
+        maxRadius: Int,
+        collision: CollisionStrategy,
     ): Tile? {
-        reset()
-
-        val baseX = srcX - (searchMapSize / 2)
-        val baseY = srcY - (searchMapSize / 2)
-        val localSrcX = srcX - baseX
-        val localSrcY = srcY - baseY
-
-        val localTargetX = targetArea.tile.x - baseX
-        val localTargetY = targetArea.tile.y - baseY
-        val targetEndX = localTargetX + targetArea.sizeX - 1
-        val targetEndY = localTargetY + targetArea.sizeY - 1
-
-        val dangerMap = precomputeDangerZones(dangerZones, baseX, baseY, searchMapSize)
-
-        setNextValidLocalCoords(localSrcX, localSrcY, SRC_DIRECTION_VALUE, 0)
-
-        var closestSafeTile: Tile? = null
-        var bestScore = Double.MAX_VALUE
-        val relativeSearchSize = searchMapSize - srcSize
-
-        while (bufWriterIndex != bufReaderIndex) {
-            val coord = validLocalCoords[bufReaderIndex]
-            currLocalX = coord ushr 16
-            currLocalY = coord and 0xFFFF
-            bufReaderIndex = (bufReaderIndex + 1) and (ringBufferSize - 1)
-
-            val currentDistance = getDistance(currLocalX, currLocalY)
-
-            val distanceFromSrc = max(abs(currLocalX - localSrcX), abs(currLocalY - localSrcY))
-            if (distanceFromSrc > maxRadius) continue
-
-            if (!dangerMap[currLocalY * searchMapSize + currLocalX]) {
-                val targetDistance = calculateDistanceToTarget(
-                    currLocalX, currLocalY,
-                    localTargetX, localTargetY,
-                    targetEndX, targetEndY
-                )
-                val score = currentDistance.toDouble() + (targetDistance * 0.1)
-
-                if (score < bestScore) {
-                    bestScore = score
-                    closestSafeTile = Tile(currLocalX + baseX, currLocalY + baseY, z)
-                    if (currentDistance <= 2 && targetDistance <= 4) return closestSafeTile
-                }
-            }
-
-            val nextDistance = currentDistance + 1
-
-            expandSearchWithDangerAwareness(
-                baseX, baseY, z, collision,
-                currLocalX, currLocalY, nextDistance, relativeSearchSize
-            )
-        }
-
-        return closestSafeTile
+        val target = TargetRect(targetArea.tile.x, targetArea.tile.y, targetArea.sizeX, targetArea.sizeY)
+        val zones = dangerZones.map { DangerCircle(it.center.x, it.center.y, it.radius) }
+        return Search(srcX, srcY, z, srcSize, maxRadius, collision, StepValidator(flags)).run(zones, target)
     }
 
-    private fun precomputeDangerZones(dangerZones: List<DangerZone>, baseX: Int, baseY: Int, mapSize: Int): BooleanArray {
-        val dangerMap = BooleanArray(mapSize * mapSize)
-        for (zone in dangerZones) {
-            val centerX = zone.center.x - baseX
-            val centerY = zone.center.y - baseY
-            val radiusSquared = zone.radius * zone.radius
+    /**
+     * Breadth-first over a 128-tile window centred on the source, eight-way with size-1 steps; diagonals cost one step.
+     * Score is ten times `steps + 0.1 * distance²` so ties compare exactly.
+     */
+    private class Search(
+        private val srcX: Int,
+        private val srcY: Int,
+        private val plane: Int,
+        srcSize: Int,
+        private val maxRadius: Int,
+        private val collision: CollisionStrategy,
+        private val steps: StepValidator,
+    ) {
+        private val baseX = srcX - SEARCH_WINDOW / 2
+        private val baseY = srcY - SEARCH_WINDOW / 2
+        private val lastLocal = SEARCH_WINDOW - srcSize
+        private val dangerous = BooleanArray(SEARCH_WINDOW * SEARCH_WINDOW)
+        private val discovered = BooleanArray(SEARCH_WINDOW * SEARCH_WINDOW)
+        private val depth = IntArray(SEARCH_WINDOW * SEARCH_WINDOW)
+        private val queue = IntArray(QUEUE_CAPACITY)
+        private var head = 0
+        private var tail = 0
 
-            val minX = maxOf(0, centerX - zone.radius)
-            val maxX = minOf(mapSize - 1, centerX + zone.radius)
-            val minY = maxOf(0, centerY - zone.radius)
-            val maxY = minOf(mapSize - 1, centerY + zone.radius)
-
-            for (y in minY..maxY) {
-                for (x in minX..maxX) {
-                    val dx = x - centerX
-                    val dy = y - centerY
-                    if (dx * dx + dy * dy <= radiusSquared) {
-                        dangerMap[y * mapSize + x] = true
+        fun run(zones: List<DangerCircle>, target: TargetRect): Tile? {
+            zones.forEach(::markDanger)
+            val source = cell(SEARCH_WINDOW / 2, SEARCH_WINDOW / 2)
+            discovered[source] = true
+            enqueue(source)
+            var best = -1
+            var bestScore = Int.MAX_VALUE
+            while (head != tail) {
+                val current = dequeue()
+                val x = baseX + current / SEARCH_WINDOW
+                val y = baseY + current % SEARCH_WINDOW
+                if (maxOf(abs(x - srcX), abs(y - srcY)) > maxRadius) continue
+                if (!dangerous[current]) {
+                    val distanceSquared = target.distanceSquared(x, y)
+                    val score = depth[current] * 10 + distanceSquared
+                    if (score < bestScore) {
+                        best = current
+                        bestScore = score
+                        if (depth[current] <= CLOSE_ENOUGH_STEPS && distanceSquared <= CLOSE_ENOUGH_DISTANCE_SQUARED) break
                     }
                 }
+                expand(current, x, y)
+            }
+            return if (best == -1) null else Tile(baseX + best / SEARCH_WINDOW, baseY + best % SEARCH_WINDOW, plane)
+        }
+
+        private fun expand(current: Int, x: Int, y: Int) {
+            for (direction in Steps.SERVER_ORDER) {
+                val dx = direction.delta.x
+                val dy = direction.delta.y
+                val localX = x + dx - baseX
+                val localY = y + dy - baseY
+                if (localX !in 0..lastLocal || localY !in 0..lastLocal) continue
+                val next = cell(localX, localY)
+                if (discovered[next]) continue
+                if (!steps.canTravel(plane, x, y, dx, dy, extraFlag = 0, collision = collision)) continue
+                discovered[next] = true
+                depth[next] = depth[current] + 1
+                enqueue(next)
             }
         }
-        return dangerMap
-    }
 
-    private fun calculateDistanceToTarget(x: Int, y: Int, targetX: Int, targetY: Int, targetEndX: Int, targetEndY: Int): Int {
-        val closestX = x.coerceIn(targetX, targetEndX)
-        val closestY = y.coerceIn(targetY, targetEndY)
-        val dx = x - closestX
-        val dy = y - closestY
-        return dx * dx + dy * dy
-    }
-
-    private fun expandSearchWithDangerAwareness(
-        baseX: Int, baseY: Int, z: Int,
-        collision: CollisionStrategy,
-        currLocalX: Int, currLocalY: Int, nextDistance: Int, relativeSearchSize: Int
-    ) {
-        val directions = arrayOf(
-            intArrayOf(-1, 0, DirectionFlag.EAST, CollisionFlag.BLOCK_WEST),
-            intArrayOf(1, 0, DirectionFlag.WEST, CollisionFlag.BLOCK_EAST),
-            intArrayOf(0, -1, DirectionFlag.NORTH, CollisionFlag.BLOCK_SOUTH),
-            intArrayOf(0, 1, DirectionFlag.SOUTH, CollisionFlag.BLOCK_NORTH),
-            intArrayOf(-1, -1, DirectionFlag.NORTH_EAST, -1),
-            intArrayOf(1, -1, DirectionFlag.NORTH_WEST, -1),
-            intArrayOf(-1, 1, DirectionFlag.SOUTH_EAST, -1),
-            intArrayOf(1, 1, DirectionFlag.SOUTH_WEST, -1)
-        )
-
-        for (dir in directions) {
-            val x = currLocalX + dir[0]
-            val y = currLocalY + dir[1]
-            val dirFlag = dir[2]
-            val clipFlag = dir[3]
-
-            if (x < 0 || y < 0 || x > relativeSearchSize || y > relativeSearchSize) continue
-            if (getDirection(x, y) != 0) continue
-
-            val canMove = if (clipFlag == -1)
-                checkDiagonalMovement(baseX, baseY, x, y, z, currLocalX, currLocalY, collision, dir[0], dir[1])
-            else
-                collision.canMove(flags[baseX, baseY, x, y, z], clipFlag)
-
-            if (canMove) {
-                setNextValidLocalCoords(x, y, dirFlag, nextDistance)
+        private fun markDanger(zone: DangerCircle) {
+            val radiusSquared = zone.radius * zone.radius
+            val fromX = maxOf(zone.centerX - zone.radius - baseX, 0)
+            val toX = minOf(zone.centerX + zone.radius - baseX, SEARCH_WINDOW - 1)
+            val fromY = maxOf(zone.centerY - zone.radius - baseY, 0)
+            val toY = minOf(zone.centerY + zone.radius - baseY, SEARCH_WINDOW - 1)
+            for (localX in fromX..toX) {
+                for (localY in fromY..toY) {
+                    val dx = baseX + localX - zone.centerX
+                    val dy = baseY + localY - zone.centerY
+                    if (dx * dx + dy * dy <= radiusSquared) dangerous[cell(localX, localY)] = true
+                }
             }
         }
-    }
 
-    private fun checkDiagonalMovement(
-        baseX: Int, baseY: Int, x: Int, y: Int, z: Int,
-        currLocalX: Int, currLocalY: Int, collision: CollisionStrategy,
-        dx: Int, dy: Int
-    ): Boolean {
-        val horizontalClear = when {
-            dx < 0 -> collision.canMove(flags[baseX, baseY, x, currLocalY, z], CollisionFlag.BLOCK_WEST)
-            dx > 0 -> collision.canMove(flags[baseX, baseY, x, currLocalY, z], CollisionFlag.BLOCK_EAST)
-            else -> true
+        private fun cell(localX: Int, localY: Int): Int = localX * SEARCH_WINDOW + localY
+
+        private fun enqueue(cell: Int) {
+            queue[tail] = cell
+            tail = (tail + 1) and (QUEUE_CAPACITY - 1)
         }
 
-        val verticalClear = when {
-            dy < 0 -> collision.canMove(flags[baseX, baseY, currLocalX, y, z], CollisionFlag.BLOCK_SOUTH)
-            dy > 0 -> collision.canMove(flags[baseX, baseY, currLocalX, y, z], CollisionFlag.BLOCK_NORTH)
-            else -> true
+        private fun dequeue(): Int {
+            val cell = queue[head]
+            head = (head + 1) and (QUEUE_CAPACITY - 1)
+            return cell
         }
-
-        val diagonalFlags = when {
-            dx < 0 && dy < 0 -> CollisionFlag.BLOCK_SOUTH_WEST
-            dx > 0 && dy < 0 -> CollisionFlag.BLOCK_SOUTH_EAST
-            dx < 0 && dy > 0 -> CollisionFlag.BLOCK_NORTH_WEST
-            dx > 0 && dy > 0 -> CollisionFlag.BLOCK_NORTH_EAST
-            else -> 0
-        }
-
-        val diagonalClear = if (diagonalFlags != 0) {
-            collision.canMove(flags[baseX, baseY, x, y, z], diagonalFlags)
-        } else {
-            true
-        }
-
-        return horizontalClear && verticalClear && diagonalClear
-    }
-
-    private fun reset() {
-        graphInfo.fill(DISTANCE_VALUE shl 7)
-        bufReaderIndex = 0
-        bufWriterIndex = 0
-    }
-
-    private fun setNextValidLocalCoords(localX: Int, localY: Int, direction: Int, distance: Int) {
-        val pathIndex = (localY * searchMapSize) + localX
-        graphInfo[pathIndex] = direction or (distance shl 7)
-        validLocalCoords[bufWriterIndex] = (localX shl 16) or localY
-        bufWriterIndex = (bufWriterIndex + 1) and (ringBufferSize - 1)
-    }
-
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun getDistance(localX: Int, localY: Int): Int = graphInfo[(localY * searchMapSize) + localX] ushr 7
-
-    @Suppress("NOTHING_TO_INLINE")
-    private inline fun getDirection(localX: Int, localY: Int): Int = graphInfo[(localY * searchMapSize) + localX] and 0x7F
-
-    @Suppress("NOTHING_TO_INLINE")
-    private inline operator fun Array<IntArray?>.get(baseX: Int, baseY: Int, localX: Int, localY: Int, z: Int): Int {
-        val x = baseX + localX
-        val y = baseY + localY
-        val zone = this[getZoneIndex(x, y, z)] ?: return -1
-        return zone[getIndexInZone(x, y)]
     }
 
     private companion object {
-        private const val SRC_DIRECTION_VALUE = 99
-        private const val DISTANCE_VALUE = 999
+        const val QUEUE_CAPACITY = 4096
+        const val CLOSE_ENOUGH_STEPS = 2
+        const val CLOSE_ENOUGH_DISTANCE_SQUARED = 4
     }
 }

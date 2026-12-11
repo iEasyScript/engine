@@ -1,30 +1,18 @@
 package com.projectx.pathfinder
 
 import com.projectx.game.net.ClientProtocol
-import java.util.concurrent.ConcurrentHashMap
+import com.projectx.util.Logger
 import org.projectx.core.net.prot.ProtRevisions
 
-// Decodes the REBUILD_REGION instance zone map: each packet describes one virtual mapsquare
-// (WxH zones) as either void or a rotated copy of a source cache zone. Instance floor collision is
-// rebuilt from the source zones' cache tile-flags; the client itself keeps no walk-collision grid.
+/** The instance zone map the server announces in `REBUILD_REGION`: each zone is void or a turned copy of a cache zone. */
 object RebuildRegionMap {
-    @Deprecated("Shipped API kept for binary compatibility; the decoder looks the packet up by name.")
+    @Deprecated("Shipped API kept for binary compatibility; the packet is matched by name.")
     const val REBUILD_REGION_OPCODE = 5
 
-    // A major update re-scrambles the field order inside every packet, so the layout below is only trusted on the
-    // revisions it has been checked against; elsewhere the instance map stays empty rather than filling with garbage.
-    private val LAYOUT_VERIFIED = setOf(950, 951, 952)
-
-    // Looked up by name in the client's own protocol, so a game update cannot leave it on a stale opcode.
-    private val rebuildRegion: Int? by lazy { opcodeFor(ClientProtocol.revision) }
-
-    internal fun opcodeFor(revision: Int?): Int? {
-        if (revision == null || revision !in LAYOUT_VERIFIED) return null
-        return ProtRevisions.codec(revision)?.serverProtInfo?.entries?.firstOrNull { it.value.name == "REBUILD_REGION" }?.key
-    }
-
     sealed interface ZoneEntry
+
     data object Void : ZoneEntry
+
     data class Source(
         val sourceMapSquareX: Int,
         val sourceMapSquareY: Int,
@@ -34,89 +22,116 @@ object RebuildRegionMap {
         val rotation: Int,
     ) : ZoneEntry
 
-    private val entries = ConcurrentHashMap<Int, ZoneEntry>()
+    private const val PACKET_NAME = "REBUILD_REGION"
+    private val VERIFIED_REVISIONS = setOf(950, 951, 952)
+    private const val HEADER_BYTES = 14
+    private const val BASE_ZONE_X_AT = 8
+    private const val BASE_ZONE_Y_AT = 10
+    private const val WIDTH_AT = 12
+    private const val HEIGHT_AT = 13
+    private const val PLANES = 4
+
+    private val sessionOpcode: Int? by lazy { opcodeFor(ClientProtocol.revision) }
+
+    @Volatile
+    private var entries: Map<Int, ZoneEntry> = emptyMap()
+    private val writeLock = Any()
 
     fun observe(opcode: Int, body: ByteArray) {
-        if (opcode == rebuildRegion) decode(body)
+        val expected = sessionOpcode ?: return
+        if (opcode == expected) decode(body)
     }
 
-    fun entryOf(zoneX: Int, zoneY: Int, plane: Int): ZoneEntry? = entries[key(zoneX, zoneY, plane)]
+    fun entryOf(zoneX: Int, zoneY: Int, plane: Int): ZoneEntry? = entries[zoneKey(zoneX, zoneY, plane)]
 
-    fun clear() = entries.clear()
+    fun clear() {
+        synchronized(writeLock) { entries = emptyMap() }
+    }
+
+    internal fun opcodeFor(revision: Int?): Int? {
+        if (revision == null || revision !in VERIFIED_REVISIONS) return null
+        val codec = ProtRevisions.codec(revision) ?: return null
+        return codec.serverProtInfo.entries.firstOrNull { it.value.name == PACKET_NAME }?.key
+    }
 
     internal fun decode(body: ByteArray) {
-        if (body.size < HEADER_SIZE) return
-
-        val baseZoneX = u16be(body, 8)
-        val baseZoneY = u16be(body, 10)
-        val width = body[12].toInt() and 0xFF
-        val height = body[13].toInt() and 0xFF
-        if (width !in 1..MAX_REGION_ZONES || height !in 1..MAX_REGION_ZONES) return
-        // The zone grid takes at least a bit per zone; a body too short to hold it is not this packet.
-        if ((body.size - HEADER_SIZE) * 8 < 4 * width * height) return
-
-        val bits = BitReader(body, HEADER_SIZE)
-        val decoded = HashMap<Int, ZoneEntry>(width * height * 4)
-        for (plane in 0 until 4) {
-            for (zoneXOffset in 0 until width) {
-                for (zoneYOffset in 0 until height) {
-                    val flag = bits.readBit()
-                    if (flag < 0) return
-                    val entry = if (flag == 1) {
-                        val packed = bits.readBits(26)
-                        if (packed < 0) return
-                        val sourceZoneY = (packed ushr 3) and 0x7FF
-                        val sourceZoneX = (packed ushr 14) and 0x3FF
-                        Source(
-                            sourceMapSquareX = sourceZoneX shr 3,
-                            sourceMapSquareY = sourceZoneY shr 3,
-                            sourceLocalZoneX = sourceZoneX and 7,
-                            sourceLocalZoneY = sourceZoneY and 7,
-                            level = (packed ushr 24) and 0x3,
-                            rotation = (packed ushr 1) and 0x3,
-                        )
-                    } else {
-                        Void
-                    }
-                    decoded[key(baseZoneX + zoneXOffset, baseZoneY + zoneYOffset, plane)] = entry
-                }
-            }
-        }
-        entries.putAll(decoded)
+        val layout = RegionLayout.read(body) ?: return
+        val decoded = layout.zones(body) ?: return
+        synchronized(writeLock) { entries = entries + decoded }
         DynamicMapSquareCollision.markDirty()
-        println("[pathfinder] instance layout: ${width}x$height zones from zone ($baseZoneX, $baseZoneY)")
+        Logger.log("RebuildRegionMap", "instance region ${layout.width}x${layout.height} zones from zone (${layout.baseZoneX}, ${layout.baseZoneY})")
     }
 
-    private fun key(zoneX: Int, zoneY: Int, plane: Int) = (zoneX shl 11) or zoneY or (plane shl 22)
-
-    private fun u16be(b: ByteArray, offset: Int) =
-        ((b[offset].toInt() and 0xFF) shl 8) or (b[offset + 1].toInt() and 0xFF)
-
-    private class BitReader(private val data: ByteArray, startByte: Int) {
-        private var bitPosition = startByte * 8
-        private val bitLimit = data.size * 8
-
-        fun readBit(): Int {
-            if (bitPosition >= bitLimit) return -1
-            val byte = data[bitPosition ushr 3].toInt() and 0xFF
-            val bit = (byte ushr (7 - (bitPosition and 7))) and 1
-            bitPosition++
-            return bit
+    private class RegionLayout(val baseZoneX: Int, val baseZoneY: Int, val width: Int, val height: Int) {
+        fun zones(body: ByteArray): Map<Int, ZoneEntry>? {
+            val bits = BitReader(body, HEADER_BYTES)
+            val out = HashMap<Int, ZoneEntry>(PLANES * width * height)
+            for (plane in 0 until PLANES) {
+                for (dx in 0 until width) {
+                    for (dy in 0 until height) {
+                        val entry = readEntry(bits) ?: return null
+                        out[zoneKey(baseZoneX + dx, baseZoneY + dy, plane)] = entry
+                    }
+                }
+            }
+            return out
         }
 
-        fun readBits(count: Int): Int {
+        private fun readEntry(bits: BitReader): ZoneEntry? {
+            val copied = bits.readOrNull(1) ?: return null
+            if (copied == 0) return Void
+            val packed = bits.readOrNull(COPY_BITS) ?: return null
+            val sourceZoneX = (packed ushr 14) and 0x3FF
+            val sourceZoneY = (packed ushr 3) and 0x7FF
+            return Source(
+                sourceMapSquareX = sourceZoneX shr 3,
+                sourceMapSquareY = sourceZoneY shr 3,
+                sourceLocalZoneX = sourceZoneX and 7,
+                sourceLocalZoneY = sourceZoneY and 7,
+                level = (packed ushr 24) and 3,
+                rotation = (packed ushr 1) and 3,
+            )
+        }
+
+        companion object {
+            private const val COPY_BITS = 26
+
+            fun read(body: ByteArray): RegionLayout? {
+                if (body.size < HEADER_BYTES) return null
+                val width = body.unsignedByte(WIDTH_AT)
+                val height = body.unsignedByte(HEIGHT_AT)
+                if (width !in 1..255 || height !in 1..255) return null
+                val gridBits = (body.size - HEADER_BYTES).toLong() * 8
+                if (gridBits < PLANES.toLong() * width * height) return null
+                return RegionLayout(body.unsignedShort(BASE_ZONE_X_AT), body.unsignedShort(BASE_ZONE_Y_AT), width, height)
+            }
+        }
+    }
+
+    /** Reads [bytes] as a bit stream from [startByte], most significant bit first. */
+    class BitReader(private val bytes: ByteArray, startByte: Int) {
+        private var position = startByte.toLong() * 8
+        private val limit = bytes.size.toLong() * 8
+
+        fun readBit(): Int = readBits(1)
+
+        fun readBits(count: Int): Int = readOrNull(count) ?: throw IllegalStateException("bit stream ends before $count more bits")
+
+        internal fun readOrNull(count: Int): Int? {
+            require(count in 0..Int.SIZE_BITS) { "cannot read $count bits into an Int" }
+            if (position + count > limit) return null
             var value = 0
             repeat(count) {
-                val bit = readBit()
-                if (bit < 0) return -1
+                val byte = bytes[(position ushr 3).toInt()].toInt()
+                val bit = (byte ushr (7 - (position and 7).toInt())) and 1
                 value = (value shl 1) or bit
+                position++
             }
             return value
         }
     }
 
-    private const val HEADER_SIZE = 14
+    private fun ByteArray.unsignedByte(at: Int): Int = this[at].toInt() and 0xFF
 
-    // Width and height are single unsigned bytes; quest instances reach 24x24, so no smaller cap.
-    private const val MAX_REGION_ZONES = 255
+    private fun ByteArray.unsignedShort(at: Int): Int = (unsignedByte(at) shl 8) or unsignedByte(at + 1)
 }
