@@ -9,7 +9,6 @@ import com.projectx.mcp.tools.ExploreTools
 import com.projectx.mcp.tools.GameStateTools
 import com.projectx.mcp.tools.GrandExchangeTools
 import com.projectx.mcp.tools.InterfaceTools
-import com.projectx.mcp.tools.DungeonDebugTools
 import com.projectx.mcp.tools.InventoryTools
 import com.projectx.mcp.tools.LogTools
 import com.projectx.mcp.tools.MemoryTools
@@ -171,7 +170,6 @@ object McpServer {
         count += LogTools.register(server)
         // Dungeoneering-specific debug tooling - REMOVE this line (and DungeonDebugTools.kt) once the
         // Dungeoneering script work is finished; nothing generic depends on it.
-        count += DungeonDebugTools.register(server)
 
         lastToolCount = count
         return server

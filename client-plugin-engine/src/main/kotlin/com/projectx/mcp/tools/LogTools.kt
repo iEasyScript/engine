@@ -51,7 +51,7 @@ object LogTools {
     private fun registerReadLogs(server: Server) {
         server.addTool(
             name = "read_logs",
-            description = "Purpose: Return the tail of the newest engine log with optional filtering - the primary way to spot crashes, exception loops, and stuck states while running headless. || Returns: envelope + {file, size, returned, lines[]}. || Inputs: `lines` (int, default 100, max 2000), `grep` (case-insensitive substring filter), `errors_only` (bool - keep only exception/stack-frame/timeout lines). || Use cases: 'Is the bot throwing every tick?', 'grep for ScriptsTab', 'show the last stack trace'. || Related: list_scripts, dungeon_state.",
+            description = "Purpose: Return the tail of the newest engine log with optional filtering - the primary way to spot crashes, exception loops, and stuck states while running headless. || Returns: envelope + {file, size, returned, lines[]}. || Inputs: `lines` (int, default 100, max 2000), `grep` (case-insensitive substring filter), `errors_only` (bool - keep only exception/stack-frame/timeout lines). || Use cases: 'Is the bot throwing every tick?', 'grep for ScriptsTab', 'show the last stack trace'. || Related: list_scripts.",
             inputSchema = ToolSchema(
                 properties = buildJsonObject {
                     putJsonObject("lines") { put("type", "integer"); put("description", "Max lines from the tail (default 100, max 2000).") }
