@@ -79,7 +79,7 @@ class InterfacesTest {
         }
         assertTrue("SKIPPED SYNTHETIC COMPONENT -1:5 slot 3: not on screen" in printed, printed)
         assertTrue("SKIPPED SYNTHETIC SELECT_COMPONENT -1:5 slot -1: not on screen" in printed, printed)
-        assertFalse(IFSlot(1473, 5).click(0))
+        assertFalse(IFSlot(1473, 5).click(-1))
     }
 
     @Test

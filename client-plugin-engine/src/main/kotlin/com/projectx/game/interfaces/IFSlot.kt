@@ -15,7 +15,7 @@ class IFSlot(val interfaceId: Int, val componentId: Int, val slotId: Int = -1) {
 
     @JvmOverloads
     fun click(option: Int = 1): Boolean {
-        if (option <= 0 || !onScreen("COMPONENT")) return false
+        if (option < 0 || !onScreen("COMPONENT")) return false
         componentOpcodeFor(option).fire(option, slotId, hash)
         return true
     }
