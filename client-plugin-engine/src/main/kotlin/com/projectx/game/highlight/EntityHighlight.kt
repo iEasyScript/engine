@@ -1,102 +1,86 @@
 package com.projectx.game.highlight
 
+import com.projectx.game.memory.NativeAccess.readLong
+import com.projectx.game.memory.NativeAccess.toMemorySegment
 import com.projectx.game.nxt.OEntity
 import com.projectx.game.nxt.ORenderModel
 import com.projectx.game.nxt.entity.Entity
 import com.projectx.game.nxt.entity.PathingEntity
 import java.lang.foreign.MemorySegment
-import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_BYTE
-import java.lang.foreign.ValueLayout.JAVA_FLOAT
+import java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED
 
 /**
- * Drives the engine's built-in entity highlight system by writing directly to the render-model slot
- * the shader reads — the same path `jag::game::PathingEntity::UpdateHighlight`'s IMPORTANT
- * (combat-target) path uses. We bypass the CATEGORY path entirely (and its global category table) so
- * our writes never leak to other entities the engine has tagged with a category index.
- *
- * Ordering matters: writes must happen AFTER the main-logic trampoline (so the engine's own
- * per-frame UpdateHighlight is done) — see HighlightTick.
+ * Drives the client's own outline/glow by writing the highlight fields of an entity's render model, the per-entity
+ * path the shader reads, so nothing leaks to other entities of the same category.
  */
 object EntityHighlight {
+    private const val DEFAULT_SCALE = 20
+    private const val MAX_STRENGTH = 255
 
-    // Real Linux x86-64 user-space allocations are at minimum in the megabyte range
-    // (typically 0x55_0000_0000+ or 0x7f_0000_0000+). Anything below 1 MB is a small
-    // int garbage value living at a stale offset — refuse to deref.
-    private const val MIN_VALID_ADDR = 0x100000L
+    /** Below this an address is "no render model": 0 is the script-visible contract for absent. */
+    private const val LOWEST_RENDER_MODEL = 0x100000L
 
     enum class Mode(val byte: Byte) {
-        OFF(0), SOLID(1), OUTLINE(2), GLOW(3);
+        OFF(0),
+        SOLID(1),
+        OUTLINE(2),
+        GLOW(3);
+
         companion object {
-            fun from(value: Int): Mode = values().firstOrNull { it.byte.toInt() == value } ?: OUTLINE
+            fun from(value: Int): Mode = entries.firstOrNull { it.byte.toInt() == value } ?: OUTLINE
         }
     }
 
-    /**
-     * Light [entity] up with the given color/mode/scale. Color is a packed
-     * 0xRRGGBB int (the high byte is ignored). [scale] is the 0..255 intensity
-     * byte the engine's renderer reads; default 20 — anything above ~32 is
-     * usually overpowering.
-     */
-    fun apply(entity: Entity, color: Int, mode: Mode = Mode.OUTLINE, scale: Int = 20) {
-        val rm = renderModel(entity) ?: return
-        val r = ((color ushr 16) and 0xFF) / 255f
-        val g = ((color ushr 8) and 0xFF) / 255f
-        val b = (color and 0xFF) / 255f
-        rm.set(JAVA_FLOAT, ORenderModel.HL_COLOR_R, r)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_COLOR_G, g)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_COLOR_B, b)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_BASE_ALPHA, 1.0f)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_STRENGTH, scale.coerceIn(0, 255).toFloat())
-        rm.set(JAVA_FLOAT, ORenderModel.HL_FACTOR, 1.0f)
-        rm.set(JAVA_BYTE, ORenderModel.HL_MODE, mode.byte)
+    fun apply(entity: Entity, color: Int, mode: Mode = Mode.OUTLINE, scale: Int = DEFAULT_SCALE) {
+        apply(entity, channel(color, 16), channel(color, 8), channel(color, 0), mode, scale)
     }
 
-    /** Float-channel variant for callers that already work with normalized RGB. */
-    fun apply(entity: Entity, r: Float, g: Float, b: Float, mode: Mode = Mode.OUTLINE, scale: Int = 20) {
-        val rm = renderModel(entity) ?: return
-        rm.set(JAVA_FLOAT, ORenderModel.HL_COLOR_R, r.coerceIn(0f, 1f))
-        rm.set(JAVA_FLOAT, ORenderModel.HL_COLOR_G, g.coerceIn(0f, 1f))
-        rm.set(JAVA_FLOAT, ORenderModel.HL_COLOR_B, b.coerceIn(0f, 1f))
-        rm.set(JAVA_FLOAT, ORenderModel.HL_BASE_ALPHA, 1.0f)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_STRENGTH, scale.coerceIn(0, 255).toFloat())
-        rm.set(JAVA_FLOAT, ORenderModel.HL_FACTOR, 1.0f)
-        rm.set(JAVA_BYTE, ORenderModel.HL_MODE, mode.byte)
+    fun apply(entity: Entity, r: Float, g: Float, b: Float, mode: Mode = Mode.OUTLINE, scale: Int = DEFAULT_SCALE) {
+        val address = renderModelAddr(entity)
+        if (address == 0L) return
+        writeHighlight(renderModel(address), r, g, b, mode, scale)
     }
 
-    /** Clear any highlight applied to [entity]. */
     fun clear(entity: Entity) {
-        val rm = renderModel(entity) ?: return
-        rm.set(JAVA_FLOAT, ORenderModel.HL_STRENGTH, 0f)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_BASE_ALPHA, 0f)
-        rm.set(JAVA_BYTE, ORenderModel.HL_MODE, 0.toByte())
+        val address = renderModelAddr(entity)
+        if (address != 0L) writeClear(renderModel(address))
     }
 
-    /** Low-level: clear by raw render-model address (used when the entity
-     *  wrapper is gone but we still know the pointer we wrote to last tick). */
     fun clearByRenderModelAddr(rmAddr: Long) {
-        if (rmAddr < MIN_VALID_ADDR) return
-        val rm = MemorySegment.ofAddress(rmAddr).reinterpret(0x200L)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_STRENGTH, 0f)
-        rm.set(JAVA_FLOAT, ORenderModel.HL_BASE_ALPHA, 0f)
-        rm.set(JAVA_BYTE, ORenderModel.HL_MODE, 0.toByte())
+        if (isRenderModel(rmAddr)) writeClear(renderModel(rmAddr))
     }
 
-    /**
-     * The render-model address for [entity], or 0 if unknown / unallocated. Only PathingEntity
-     * (NPC/Player) has a persistent render-model pointer with the highlight slots the renderer reads;
-     * other entity kinds fall back to the UI tile-overlay.
-     */
     fun renderModelAddr(entity: Entity): Long {
         if (entity !is PathingEntity) return 0L
-        val addr = entity.ptr.get(ADDRESS, OEntity.RENDER_MODEL).address()
-        return if (addr >= MIN_VALID_ADDR) addr else 0L
+        val address = entity.ptr.readLong(OEntity.RENDER_MODEL)
+        return if (isRenderModel(address)) address else 0L
     }
 
-    private fun renderModel(entity: Entity): MemorySegment? {
-        val addr = renderModelAddr(entity)
-        if (addr < MIN_VALID_ADDR) return null
-        return MemorySegment.ofAddress(addr).reinterpret(0x200L)
+    internal fun writeHighlight(model: MemorySegment, r: Float, g: Float, b: Float, mode: Mode, scale: Int) {
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_COLOR_R, r.coerceIn(0f, 1f))
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_COLOR_G, g.coerceIn(0f, 1f))
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_COLOR_B, b.coerceIn(0f, 1f))
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_BASE_ALPHA, 1f)
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_STRENGTH, scale.coerceIn(0, MAX_STRENGTH).toFloat())
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_FACTOR, 1f)
+        model.set(JAVA_BYTE, ORenderModel.HL_MODE, mode.byte)
     }
 
+    internal fun writeClear(model: MemorySegment) {
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_STRENGTH, 0f)
+        model.set(JAVA_FLOAT_UNALIGNED, ORenderModel.HL_BASE_ALPHA, 0f)
+        model.set(JAVA_BYTE, ORenderModel.HL_MODE, Mode.OFF.byte)
+    }
+
+    internal fun highlightExtent(): Long = maxOf(
+        ORenderModel.HL_COLOR_R, ORenderModel.HL_COLOR_G, ORenderModel.HL_COLOR_B, ORenderModel.HL_BASE_ALPHA,
+        ORenderModel.HL_STRENGTH, ORenderModel.HL_FACTOR,
+    ) + Float.SIZE_BYTES
+
+    private fun renderModel(address: Long): MemorySegment = address.toMemorySegment(maxOf(highlightExtent(), ORenderModel.HL_MODE + 1))
+
+    private fun isRenderModel(address: Long): Boolean = address.toULong() >= LOWEST_RENDER_MODEL.toULong()
+
+    private fun channel(color: Int, shift: Int): Float = (color shr shift and 0xFF) / 255f
 }

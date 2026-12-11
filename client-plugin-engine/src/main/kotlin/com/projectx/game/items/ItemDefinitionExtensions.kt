@@ -3,26 +3,32 @@ package com.projectx.game.items
 import world.gregs.voidps.cache.Cache
 import world.gregs.voidps.cache.type.data.ObjType
 
-/**
- * Crafting/smithing material list from the item's params (2655+ material id, 2665+ amount, 2675+ enum
- * fallback). Game-coupled (returns engine [Item]s) so it stays engine-side rather than in :core.
- */
-fun ObjType.getMaterials(): List<Item> {
-    val mats = mutableListOf<Item>()
+private const val INGREDIENTS = 6
+private const val INGREDIENT_TYPE_PARAM = 2655
+private const val INGREDIENT_AMOUNT_PARAM = 2665
+private const val INGREDIENT_ENUM_PARAM = 2675
+private const val ABSENT = -1
+
+/** The recipe ingredients named by the obj's `recipe_ingredient_*` params, in order. */
+fun ObjType.getMaterials(): List<Item> = materialsFrom({ getParamInt(it, ABSENT) }) { enumId, key -> Cache.enum(enumId)?.map?.get(key) as? Int }
+
+internal fun materialsFrom(param: (Int) -> Int, enumValue: (enumId: Int, key: Int) -> Int?): List<Item> {
+    val materials = ArrayList<Item>()
     try {
-        for (i in 0 until 6) {
-            var item: Item? = null
-            if (getParamInt(2655 + i, -1) != -1) item = Item(getParamInt(2655 + i))
-            val amount = getParamInt(2665 + i, -1)
-            if (amount != -1 && item != null) {
-                item.amount = amount
-            } else if (amount != -1 && item == null) {
-                val matId = Cache.enum(getParamInt(2675 + i, 0))?.values?.get(2655 + i) as? Int ?: continue
-                item = Item(matId, amount)
-            }
-            item?.let { mats.add(it) }
+        for (index in 0 until INGREDIENTS) {
+            ingredient(index, param, enumValue)?.let(materials::add)
         }
-    } catch (_: Throwable) {
+    } catch (_: Exception) {
     }
-    return mats
+    return materials
+}
+
+private fun ingredient(index: Int, param: (Int) -> Int, enumValue: (Int, Int) -> Int?): Item? {
+    val typeParam = INGREDIENT_TYPE_PARAM + index
+    val type = param(typeParam)
+    val amount = param(INGREDIENT_AMOUNT_PARAM + index)
+    if (type != ABSENT) return if (amount != ABSENT) Item(type, amount) else Item(type)
+    if (amount == ABSENT) return null
+    val enumId = param(INGREDIENT_ENUM_PARAM + index).takeIf { it != ABSENT } ?: 0
+    return enumValue(enumId, typeParam)?.let { Item(it, amount) }
 }

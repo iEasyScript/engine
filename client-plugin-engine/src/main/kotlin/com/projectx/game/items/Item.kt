@@ -14,145 +14,123 @@ import com.projectx.script.api.inventory
 import com.projectx.script.api.localPlayer
 import world.gregs.voidps.cache.Cache
 import world.gregs.voidps.cache.type.data.ObjType
+import world.gregs.voidps.gameval.Gameval
 import world.gregs.voidps.type.Tile
 
 data class Item(
     val id: Int,
     var amount: Int = 1,
     val slot: IFSlot = IFSlot(-1, -1, -1),
-    val varDomain: ObjVarDomain? = null
+    val varDomain: ObjVarDomain? = null,
 ) {
-    val name: String
-        get() = Cache.obj(id)?.name ?: "null"
+    val name: String get() = Cache.obj(id)?.name ?: "null"
 
-    val invOps: Array<String?>
-        get() = Cache.obj(id)?.inventoryActions ?: arrayOfNulls(5)
+    val invOps: Array<String?> get() = Cache.obj(id)?.inventoryActions ?: arrayOfNulls(INVENTORY_OPS)
 
-    fun click(option: Int): Boolean {
-        return slot.click(option)
+    val isAugmented: Boolean get() = varDomain?.let { it.isValid && it.elementCount > 0 } == true
+
+    fun getDef(): ObjType = Cache.obj(id) ?: ObjType.EMPTY
+
+    fun click(option: Int): Boolean = slot.click(option)
+
+    /** Clicks the op by name; how a name maps to an option depends on which container holds the slot. */
+    fun click(option: String): Boolean = when (slot.interfaceId) {
+        equipment.interfaceId -> clickWorn(option)
+        inventory.interfaceId -> clickCarried(option)
+        bank.interfaceId -> clickBanked(option)
+        else -> clickLive(option)
     }
 
-    fun useOn(target: Item): Boolean {
-        if (slot.select())
-            return target.slot.target()
-        return false
-    }
+    fun useOn(target: Item): Boolean = slot.select() && target.slot.target()
 
-    fun useOn(target: NPC): Boolean {
-        if (slot.select())
-            return target.target()
-        return false
-    }
+    fun useOn(target: NPC): Boolean = slot.select() && target.target()
 
-    fun useOn(target: SceneObject): Boolean {
-        if (slot.select())
-            return target.target()
-        return false
-    }
+    fun useOn(target: SceneObject): Boolean = slot.select() && target.target()
 
-    fun useOn(target: GroundItem): Boolean {
-        if (slot.select())
-            return target.target()
-        return false
-    }
+    fun useOn(target: GroundItem): Boolean = slot.select() && target.target()
 
-    /**
-     * Uses this item on the ground at [tile], as Use and then a click on that tile does; false when the tile is on
-     * another floor or more than [TILE_REACH] tiles away. Any absolute tile works, an instance's included.
-     */
     fun useOn(tile: Tile): Boolean {
-        if (tile.plane != localPlayer.plane || !localPlayer.tile.withinDistance(tile, TILE_REACH)) return false
+        val player = localPlayer.tile
+        if (player.plane != tile.plane || !player.withinDistance(tile, TILE_REACH)) return false
         return slot.select() && tile.target()
     }
 
-    /** [useOn] a tile, for callers with coordinates rather than a [Tile], such as Java scripts. */
-    fun useOnTile(x: Int, y: Int, plane: Int): Boolean = useOn(Tile.of(x, y, plane))
+    fun useOnTile(x: Int, y: Int, plane: Int): Boolean = useOn(Tile(x, y, plane))
 
-    fun alch(): Boolean {
-        if (!interfaces.isOpen(1886)) return false
-        val alch = IFSlot(1886, 1, 47)
-        if (alch.select())
-            return slot.target()
-        return false
+    fun alch(): Boolean = castFromSkillingBook(ALCHEMY_SLOT)
+
+    fun disassemble(): Boolean = castFromSkillingBook(DISASSEMBLE_SLOT)
+
+    /** The varbit from the item at this slot in the live inventory [invId], else the obj param of the same id. */
+    fun varDomainVarBit(invId: Int, varbit: Int): Int = liveOrParam(liveVarBit(invId, varbit), varbit)
+
+    fun varDomainVarBit(varbit: Int): Int = liveOrParam(varDomain?.getVarBit(varbit) ?: 0, varbit)
+
+    private fun liveVarBit(invId: Int, varbit: Int): Int {
+        if (slot.slotId < 0) return 0
+        val manager = Bootstrap.client.inventoryManager
+        if (!manager.exists(invId)) return 0
+        return manager.getWithInterface(invId, -1, -1).elementAtOrNull(slot.slotId)?.varDomain?.getVarBit(varbit) ?: 0
     }
 
-    fun disassemble(): Boolean {
-        if (!interfaces.isOpen(1886)) return false
-        val alch = IFSlot(1886, 1, 189)
-        if (alch.select())
-            return slot.target()
-        return false
+    private fun liveOrParam(live: Int, varbit: Int): Int =
+        if (live != 0) live else getDef().params?.get(varbit) as? Int ?: 0
+
+    private fun clickWorn(option: String): Boolean {
+        if (option == REMOVE) return slot.click(1)
+        val wornOp = getDef().getEquipOpIdForName(option)
+        return if (wornOp >= 0) slot.click(wornOptionFor(wornOp)) else clickLive(option)
     }
 
-    fun getDef() = Cache.obj(id) ?: ObjType.EMPTY
-
-    /**
-     * Clicks the op named [option]. The slot's live op list answers first, since a CS2 can relabel or reorder an
-     * item's ops on the slot; the definition's op table is the fallback.
-     */
-    fun click(option: String): Boolean {
-        var op = -1
-        if (slot.interfaceId == equipment.interfaceId) {
-            op = if (option == "Remove") 1 else getDef().getEquipOpIdForName(option).let { if (it == -1) return clickLive(option) else it + 2 }
-        } else
-            if (slot.interfaceId == inventory.interfaceId) {
-                val live = slot.optionIndexOf(option)
-                if (live > 0) return click(live)
-                op = getDef().getInvOpIdForName(option)
-                op = when (op) {
-                    0 -> 1
-                    1 -> 2
-                    2 -> 3
-                    3 -> 7
-                    4 -> 8
-                    else -> -1
-                }
-            } else if (slot.interfaceId == bank.interfaceId) {
-                val live = slot.optionIndexOf(option)
-                if (live > 0) return click(live)
-                op = when (option) {
-                    "Withdraw-1" -> 1
-                    "Withdraw-5" -> 3
-                    "Withdraw-10" -> 4
-                    "Withdraw-All" -> 7
-                    "Withdraw-X" -> 6
-                    "Withdraw-Placeholder" -> 8
-                    else -> 1
-                }
-            } else return clickLive(option)
-        return op != -1 && click(op)
+    private fun clickCarried(option: String): Boolean {
+        liveOption(option)?.let { return slot.click(it) }
+        return inventoryOptionFor(getDef().getInvOpIdForName(option))?.let(slot::click) ?: false
     }
 
-    private fun clickLive(option: String): Boolean {
-        val live = slot.optionIndexOf(option)
-        return live > 0 && click(live)
+    private fun clickBanked(option: String): Boolean {
+        liveOption(option)?.let { return slot.click(it) }
+        return bankOptionFor(option)?.let(slot::click) ?: false
     }
 
-    /**
-     * A varbit of this item's own var domain (augment perks, charges) read from inventory [invId] at this item's
-     * slot, falling back to the definition's param of the same id when the live read gives nothing.
-     */
-    fun varDomainVarBit(invId: Int, varbit: Int): Int {
-        val live = if (slot.slotId < 0) 0 else runCatching {
-            Bootstrap.client.inventoryManager.getWithInterface(invId, -1, -1)[slot.slotId]?.varDomain?.getVarBit(varbit)
-        }.getOrNull() ?: 0
-        if (live != 0) return live
-        return getDef().params?.get(varbit) as? Int ?: 0
-    }
+    /** CS2 can relabel or reorder a slot's ops, so the live op list answers first. */
+    private fun clickLive(option: String): Boolean = liveOption(option)?.let(slot::click) ?: false
 
-    /** [varDomainVarBit] from the var domain this item was read with. */
-    fun varDomainVarBit(varbit: Int): Int {
-        val live = varDomain?.getVarBit(varbit) ?: 0
-        if (live != 0) return live
-        return getDef().params?.get(varbit) as? Int ?: 0
-    }
+    private fun liveOption(option: String): Int? = slot.optionIndexOf(option).takeIf { it > 0 }
 
-    /** Whether this item carries an augment var domain (an Invention-augmented item). */
-    val isAugmented: Boolean
-        get() = varDomain?.let { it.isValid && it.elementCount > 0 } == true
+    private fun castFromSkillingBook(abilitySlot: Int): Boolean {
+        val book = skillingAbilities ?: return false
+        if (!interfaces.isOpen(book.interfaceId)) return false
+        return IFSlot(book.interfaceId, book.componentId, abilitySlot).select() && slot.target()
+    }
 
     companion object {
-        /** How far away, in tiles, a tile can be for [useOn]. */
         const val TILE_REACH = 20
+
+        private const val INVENTORY_OPS = 5
+        private const val REMOVE = "Remove"
+        private const val ALCHEMY_SLOT = 47
+        private const val DISASSEMBLE_SLOT = 189
+
+        private val skillingAbilities: IFSlot? by lazy {
+            Gameval.componentHash("toplevel_v2_window_ability_book_magic_skilling:abilities_layer")
+                ?.let { IFSlot(it ushr 16, it and 0xFFFF) }
+        }
+
+        private val inventoryOptions = intArrayOf(1, 2, 3, 7, 8)
+
+        private val bankOptions = mapOf(
+            "Withdraw-1" to 1,
+            "Withdraw-5" to 3,
+            "Withdraw-10" to 4,
+            "Withdraw-All" to 7,
+            "Withdraw-X" to 6,
+            "Withdraw-Placeholder" to 8,
+        )
+
+        internal fun inventoryOptionFor(definitionIndex: Int): Int? = inventoryOptions.getOrNull(definitionIndex)
+
+        internal fun wornOptionFor(definitionIndex: Int): Int = definitionIndex + 2
+
+        internal fun bankOptionFor(name: String): Int? = bankOptions[name]
     }
 }

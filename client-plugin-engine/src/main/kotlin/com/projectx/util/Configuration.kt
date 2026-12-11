@@ -1,9 +1,14 @@
 package com.projectx.util
 
-import com.projectx.game.hooks.impl.defaultUiToggleKey
-import org.projectx.packetlog.upload.PacketUploader
 import java.io.File
 import java.io.IOException
+import org.projectx.packetlog.upload.PacketUploader
+
+private const val F12_WINDOWS = 0x7B
+private const val F12_SDL = 0x40000045
+
+private val defaultUiToggleKey: Int =
+    if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) F12_WINDOWS else F12_SDL
 
 data class PersistentConfig(
     val discordWebhookUrl: String = "",
@@ -26,58 +31,57 @@ data class PersistentConfig(
 )
 
 object Configuration {
-
-    private val guard = Any()
+    private val lock = Any()
 
     @Volatile
     private var cached: PersistentConfig? = null
 
-    private val configFile: File get() = File(System.getProperty("user.home"), ".projectx/config.json")
+    private val file: File get() = File(System.getProperty("user.home"), ".projectx/config.json")
 
     val config: PersistentConfig
-        get() = cached ?: synchronized(guard) { cached ?: readFromDisk().also { cached = it } }
+        get() = cached ?: synchronized(lock) { cached ?: readFromDisk().also { cached = it } }
 
     fun updateConfig(newConfig: PersistentConfig) {
-        synchronized(guard) {
+        synchronized(lock) {
             cached = newConfig
-            writeToDisk(newConfig)
+            write(newConfig)
         }
     }
 
     fun saveFavoriteScripts(names: Set<String>) {
-        synchronized(guard) { updateConfig(config.copy(favoriteScripts = names)) }
+        synchronized(lock) { updateConfig(config.copy(favoriteScripts = names)) }
     }
 
     fun saveLibraryScripts(names: Set<String>) {
-        synchronized(guard) { updateConfig(config.copy(libraryScripts = names)) }
+        synchronized(lock) { updateConfig(config.copy(libraryScripts = names)) }
     }
 
     fun reloadConfig() {
-        synchronized(guard) { cached = readFromDisk() }
+        synchronized(lock) { cached = readFromDisk() }
     }
 
     private fun readFromDisk(): PersistentConfig {
-        val file = configFile
-        if (!file.exists()) return PersistentConfig().also(::writeToDisk)
+        val source = file
+        if (!source.exists()) return PersistentConfig().also(::write)
         return try {
-            JsonFileManager.loadJsonFile<PersistentConfig?>(file, PersistentConfig::class.java)
-                ?: defaultsFor(file, "it holds no settings")
+            JsonFileManager.loadJsonFile<PersistentConfig?>(source, PersistentConfig::class.java)
+                ?: unreadable(source, "it holds no settings")
         } catch (e: IOException) {
             println("Failed to load configuration: ${e.message}")
             PersistentConfig()
         } catch (e: RuntimeException) {
-            defaultsFor(file, e.message?.lineSequence()?.first() ?: e.javaClass.simpleName)
+            unreadable(source, e.message?.lineSequence()?.firstOrNull() ?: e.javaClass.simpleName)
         }
     }
 
-    private fun defaultsFor(file: File, reason: String): PersistentConfig {
-        println("Configuration ${file.absolutePath} could not be read ($reason); using defaults until the next save")
+    private fun unreadable(source: File, reason: String): PersistentConfig {
+        println("Configuration ${source.absolutePath} could not be read ($reason); using defaults until the next save")
         return PersistentConfig()
     }
 
-    private fun writeToDisk(config: PersistentConfig) {
+    private fun write(config: PersistentConfig) {
         try {
-            JsonFileManager.saveJsonFile(config, configFile)
+            JsonFileManager.saveJsonFile(config, file)
         } catch (e: IOException) {
             println("Failed to save configuration: ${e.message}")
         }

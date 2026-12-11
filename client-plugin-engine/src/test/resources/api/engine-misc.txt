@@ -1,0 +1,679 @@
+[BuildInfo]
+  static field INSTANCE  Lcom/projectx/BuildInfo;
+  getVERSION  ()Ljava/lang/String;
+[diag.CrashForensics]
+  static field INSTANCE  Lcom/projectx/diag/CrashForensics;
+  trace  (Ljava/lang/String;)V
+  trace  (Ljava/lang/String;J)V
+[game.GamevalLabelsKt]
+  static spotAnimName  (I)Ljava/lang/String;
+  static spotAnimLabel  (I)Ljava/lang/String;
+[game.LocalTile]
+  LocalTile  (SS)V
+  getX  ()S
+  getY  ()S
+  component1  ()S
+  component2  ()S
+  copy  (SS)Lcom/projectx/game/LocalTile;
+[game.TileExtensionsKt]
+  static tileOfLocal  (III)I
+  static tileOfSceneLocal  (III)Lworld/gregs/voidps/type/Tile;
+  static localizeScene-GIHPd1g  (I)Lcom/projectx/game/LocalTile;
+  static target-GIHPd1g  (I)Z
+  static withinInteractionRange-drFfRLc  (II)Z
+[game.chat.MessageType$Companion]
+  forId  (I)Lcom/projectx/game/chat/MessageType;
+  MessageType$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[game.chat.MessageType]
+  static field Companion  Lcom/projectx/game/chat/MessageType$Companion;
+  getId  ()I
+  static values  ()[Lcom/projectx/game/chat/MessageType;
+  static valueOf  (Ljava/lang/String;)Lcom/projectx/game/chat/MessageType;
+  static getEntries  ()Lkotlin/enums/EnumEntries;
+  static forId  (I)Lcom/projectx/game/chat/MessageType;
+[game.combat.AbilityDebug]
+  static field INSTANCE  Lcom/projectx/game/combat/AbilityDebug;
+  debugCooldownVarc  (Lcom/projectx/script/event/impl/Varc;)V
+[game.combat.CombatBridge]
+  static field INSTANCE  Lcom/projectx/game/combat/CombatBridge;
+  bind  ()V
+[game.farming.FarmingPatches]
+  static field INSTANCE  Lcom/projectx/game/farming/FarmingPatches;
+  getByCategory  ()Ljava/util/Map;
+  getAll  ()Ljava/util/List;
+  displayName  (I)Ljava/lang/String;
+[game.farming.FarmingTracker$Row]
+  FarmingTracker$Row  (ILcom/projectx/game/farming/PatchCategory;Ljava/lang/String;Ljava/lang/String;Lcom/projectx/game/farming/FarmingTracker$Status;Ljava/lang/String;Ljava/lang/String;)V
+  getLocId  ()I
+  getCategory  ()Lcom/projectx/game/farming/PatchCategory;
+  getName  ()Ljava/lang/String;
+  getProduce  ()Ljava/lang/String;
+  getStatus  ()Lcom/projectx/game/farming/FarmingTracker$Status;
+  getStatusLabel  ()Ljava/lang/String;
+  getNotifyKey  ()Ljava/lang/String;
+  component1  ()I
+  component2  ()Lcom/projectx/game/farming/PatchCategory;
+  component3  ()Ljava/lang/String;
+  component4  ()Ljava/lang/String;
+  component5  ()Lcom/projectx/game/farming/FarmingTracker$Status;
+  component6  ()Ljava/lang/String;
+  component7  ()Ljava/lang/String;
+  copy  (ILcom/projectx/game/farming/PatchCategory;Ljava/lang/String;Ljava/lang/String;Lcom/projectx/game/farming/FarmingTracker$Status;Ljava/lang/String;Ljava/lang/String;)Lcom/projectx/game/farming/FarmingTracker$Row;
+[game.farming.FarmingTracker$Status]
+  static field EMPTY  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field WEEDS  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field GROWING  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field GROWN  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field PRODUCE  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field DISEASED  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field DEAD  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field HARVESTED  Lcom/projectx/game/farming/FarmingTracker$Status;
+  static field UNKNOWN  Lcom/projectx/game/farming/FarmingTracker$Status;
+  getLabel  ()Ljava/lang/String;
+  static values  ()[Lcom/projectx/game/farming/FarmingTracker$Status;
+  static valueOf  (Ljava/lang/String;)Lcom/projectx/game/farming/FarmingTracker$Status;
+  static getEntries  ()Lkotlin/enums/EnumEntries;
+[game.farming.FarmingTracker]
+  static field INSTANCE  Lcom/projectx/game/farming/FarmingTracker;
+  getRows  ()Ljava/util/List;
+  reset  ()V
+  tick  ()V
+[game.farming.PatchCategory]
+  static field HERB  Lcom/projectx/game/farming/PatchCategory;
+  static field FLOWER  Lcom/projectx/game/farming/PatchCategory;
+  static field CACTUS  Lcom/projectx/game/farming/PatchCategory;
+  static field BUSH  Lcom/projectx/game/farming/PatchCategory;
+  static field FRUIT_TREE  Lcom/projectx/game/farming/PatchCategory;
+  static field ALLOTMENT  Lcom/projectx/game/farming/PatchCategory;
+  static field HOPS  Lcom/projectx/game/farming/PatchCategory;
+  static field TREE  Lcom/projectx/game/farming/PatchCategory;
+  static field CALQUAT  Lcom/projectx/game/farming/PatchCategory;
+  static field SPIRIT_TREE  Lcom/projectx/game/farming/PatchCategory;
+  getDisplayName  ()Ljava/lang/String;
+  getPrimary  ()Z
+  getCheckHealth  ()Z
+  getBearsProduce  ()Z
+  getPlural  ()Ljava/lang/String;
+  static values  ()[Lcom/projectx/game/farming/PatchCategory;
+  static valueOf  (Ljava/lang/String;)Lcom/projectx/game/farming/PatchCategory;
+  static getEntries  ()Lkotlin/enums/EnumEntries;
+[game.farming.PatchDef]
+  PatchDef  (ILcom/projectx/game/farming/PatchCategory;)V
+  getLocId  ()I
+  getCategory  ()Lcom/projectx/game/farming/PatchCategory;
+  getName  ()Ljava/lang/String;
+  component1  ()I
+  component2  ()Lcom/projectx/game/farming/PatchCategory;
+  copy  (ILcom/projectx/game/farming/PatchCategory;)Lcom/projectx/game/farming/PatchDef;
+[game.highlight.EntityHighlight$Mode$Companion]
+  from  (I)Lcom/projectx/game/highlight/EntityHighlight$Mode;
+  EntityHighlight$Mode$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[game.highlight.EntityHighlight$Mode]
+  static field Companion  Lcom/projectx/game/highlight/EntityHighlight$Mode$Companion;
+  static field OFF  Lcom/projectx/game/highlight/EntityHighlight$Mode;
+  static field SOLID  Lcom/projectx/game/highlight/EntityHighlight$Mode;
+  static field OUTLINE  Lcom/projectx/game/highlight/EntityHighlight$Mode;
+  static field GLOW  Lcom/projectx/game/highlight/EntityHighlight$Mode;
+  getByte  ()B
+  static values  ()[Lcom/projectx/game/highlight/EntityHighlight$Mode;
+  static valueOf  (Ljava/lang/String;)Lcom/projectx/game/highlight/EntityHighlight$Mode;
+  static getEntries  ()Lkotlin/enums/EnumEntries;
+[game.highlight.EntityHighlight]
+  static field INSTANCE  Lcom/projectx/game/highlight/EntityHighlight;
+  apply  (Lcom/projectx/game/nxt/entity/Entity;ILcom/projectx/game/highlight/EntityHighlight$Mode;I)V
+  apply  (Lcom/projectx/game/nxt/entity/Entity;FFFLcom/projectx/game/highlight/EntityHighlight$Mode;I)V
+  clear  (Lcom/projectx/game/nxt/entity/Entity;)V
+  clearByRenderModelAddr  (J)V
+  renderModelAddr  (Lcom/projectx/game/nxt/entity/Entity;)J
+[game.highlight.HighlightTick]
+  static field INSTANCE  Lcom/projectx/game/highlight/HighlightTick;
+  tick  (I)V
+[game.interfaces.ActionBarKt]
+  static parseAllActionBarAbilities  ()Ljava/util/Map;
+  static parseAllActionBarItems  ()Ljava/util/List;
+  static getActionbarSlots  ()Ljava/util/Map;
+[game.interfaces.Bank$Companion]
+  getBANK_ITEMS_COMPONENT_ID  ()I
+  getBANK_INV_COMPONENT_ID  ()I
+  getSHARE_QUICK_COMPONENT_ID  ()I
+  getCLOSE_COMPONENT_ID  ()I
+  getCERT_COMPONENT_ID  ()I
+  getTABS_ALL_COMPONENT_ID  ()I
+  getPRESET_TAB_COMPONENT_ID  ()I
+  getTRANSFER_TAB_COMPONENT_ID  ()I
+  getDEPOSIT_INVENTORY_COMPONENT_ID  ()I
+  getDEPOSIT_WORN_COMPONENT_ID  ()I
+  fetchBankArray  (I)Ljava/util/ArrayList;
+  fetchBankItemsArray  ()Ljava/util/ArrayList;
+  fetchBankInventoryArray  ()Ljava/util/ArrayList;
+  doBankAction  (III)Z
+  doBankAction  (II)Z
+  doBankAction  (I)Z
+  Bank$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[game.interfaces.Bank]
+  static field Companion  Lcom/projectx/game/interfaces/Bank$Companion;
+  static field BANK_INTERFACE_ID  I
+  Bank  ()V
+  static getBANK_ITEMS_COMPONENT_ID  ()I
+  static getBANK_INV_COMPONENT_ID  ()I
+  static getSHARE_QUICK_COMPONENT_ID  ()I
+  static getCLOSE_COMPONENT_ID  ()I
+  static getCERT_COMPONENT_ID  ()I
+  static getTABS_ALL_COMPONENT_ID  ()I
+  static getPRESET_TAB_COMPONENT_ID  ()I
+  static getTRANSFER_TAB_COMPONENT_ID  ()I
+  static getDEPOSIT_INVENTORY_COMPONENT_ID  ()I
+  static getDEPOSIT_WORN_COMPONENT_ID  ()I
+  static fetchBankArray  (I)Ljava/util/ArrayList;
+  static fetchBankItemsArray  ()Ljava/util/ArrayList;
+  static fetchBankInventoryArray  ()Ljava/util/ArrayList;
+  static doBankAction  (III)Z
+  static doBankAction  (II)Z
+  static doBankAction  (I)Z
+[game.interfaces.IFSlot]
+  IFSlot  (III)V
+  IFSlot  (IIIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  getInterfaceId  ()I
+  getComponentId  ()I
+  getSlotId  ()I
+  getHash  ()I
+  click  (I)Z
+  click  (Ljava/lang/String;)Z
+  optionIndexOf  (Ljava/lang/String;)I
+  getOps  ()Ljava/util/List;
+  component  ()Lcom/projectx/game/nxt/interfaces/InterfaceComponent;
+  dialogueContinue  (I)Z
+  select  ()Z
+  target  ()Z
+  click  ()Z
+  dialogueContinue  ()Z
+[game.interfaces.InstanceDetails]
+  InstanceDetails  (Ljava/lang/String;Ljava/lang/String;IILjava/lang/String;Ljava/lang/String;)V
+  getName  ()Ljava/lang/String;
+  getCost  ()Ljava/lang/String;
+  getMaxPlayers  ()I
+  getMinCombat  ()I
+  getSpawnSpeed  ()Ljava/lang/String;
+  getProtection  ()Ljava/lang/String;
+  component1  ()Ljava/lang/String;
+  component2  ()Ljava/lang/String;
+  component3  ()I
+  component4  ()I
+  component5  ()Ljava/lang/String;
+  component6  ()Ljava/lang/String;
+  copy  (Ljava/lang/String;Ljava/lang/String;IILjava/lang/String;Ljava/lang/String;)Lcom/projectx/game/interfaces/InstanceDetails;
+[game.interfaces.InstanceSystem$Companion]
+  isOpen  ()Z
+  getInstanceDetails  ()Lcom/projectx/game/interfaces/InstanceDetails;
+  setMaxPlayers  (Z)V
+  setMinCombat  (Z)V
+  cycleSpawnSpeed  (Z)V
+  cycleProtection  (Z)V
+  startInstance  ()Z
+  rejoinInstance  ()Z
+  joinInstance  (Lcom/projectx/script/Script;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+  debugComponents  ()V
+  getTimeRemainingMs  ()J
+  getFormattedTimeRemaining  ()Ljava/lang/String;
+  isExpired  ()Z
+  hasOngoingInstance  ()Z
+  InstanceSystem$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[game.interfaces.InstanceSystem]
+  static field Companion  Lcom/projectx/game/interfaces/InstanceSystem$Companion;
+  InstanceSystem  ()V
+  static isOpen  ()Z
+  static getInstanceDetails  ()Lcom/projectx/game/interfaces/InstanceDetails;
+  static setMaxPlayers  (Z)V
+  static setMinCombat  (Z)V
+  static cycleSpawnSpeed  (Z)V
+  static cycleProtection  (Z)V
+  static startInstance  ()Z
+  static rejoinInstance  ()Z
+  static debugComponents  ()V
+  static getTimeRemainingMs  ()J
+  static getFormattedTimeRemaining  ()Ljava/lang/String;
+  static isExpired  ()Z
+  static hasOngoingInstance  ()Z
+[game.interfaces.InstanceSystemKt]
+  static confirmInstanceDialogue  (Lcom/projectx/script/Script;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+  static startOrRejoinInstance  (Lcom/projectx/script/Script;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+[game.invention.InventionComponentTracker$Row]
+  InventionComponentTracker$Row  (ILjava/lang/String;III)V
+  getVarpId  ()I
+  getName  ()Ljava/lang/String;
+  getCount  ()I
+  getGained  ()I
+  getPerHour  ()I
+  component1  ()I
+  component2  ()Ljava/lang/String;
+  component3  ()I
+  component4  ()I
+  component5  ()I
+  copy  (ILjava/lang/String;III)Lcom/projectx/game/invention/InventionComponentTracker$Row;
+[game.invention.InventionComponentTracker]
+  static field INSTANCE  Lcom/projectx/game/invention/InventionComponentTracker;
+  getRows  ()Ljava/util/List;
+  getTotalPerHour  ()I
+  reset  ()V
+  tick  ()V
+[game.invention.InventionXpTracker$Row]
+  InventionXpTracker$Row  (ILjava/lang/String;IZIIII)V
+  getItemId  ()I
+  getName  ()Ljava/lang/String;
+  getTier  ()I
+  getTierKnown  ()Z
+  getItemLevel  ()I
+  getItemXp  ()I
+  getItemXpPerHour  ()I
+  getEffectiveInvXpPerHour  ()I
+  component1  ()I
+  component2  ()Ljava/lang/String;
+  component3  ()I
+  component4  ()Z
+  component5  ()I
+  component6  ()I
+  component7  ()I
+  component8  ()I
+  copy  (ILjava/lang/String;IZIIII)Lcom/projectx/game/invention/InventionXpTracker$Row;
+[game.invention.InventionXpTracker]
+  static field INSTANCE  Lcom/projectx/game/invention/InventionXpTracker;
+  static field ITEM_XP_VARBIT  I
+  static field INV_LEVEL_FOR_L12  I
+  getRows  ()Ljava/util/List;
+  getAssumedSiphonLevel  ()I
+  getInventionLevel  ()I
+  getTotalEffectiveInvXpPerHour  ()I
+  getTotalItemXpPerHour  ()I
+  levelForXp  (I)I
+  itemXpOf  (Lcom/projectx/game/items/Item;)I
+  isAugmentedItem  (Lcom/projectx/game/items/Item;)Z
+  reset  ()V
+  tick  ()V
+[game.items.Item$Companion]
+  Item$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[game.items.Item]
+  static field Companion  Lcom/projectx/game/items/Item$Companion;
+  static field TILE_REACH  I
+  Item  (IILcom/projectx/game/interfaces/IFSlot;Lcom/projectx/game/nxt/inventories/ObjVarDomain;)V
+  Item  (IILcom/projectx/game/interfaces/IFSlot;Lcom/projectx/game/nxt/inventories/ObjVarDomain;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  getId  ()I
+  getAmount  ()I
+  setAmount  (I)V
+  getSlot  ()Lcom/projectx/game/interfaces/IFSlot;
+  getVarDomain  ()Lcom/projectx/game/nxt/inventories/ObjVarDomain;
+  getName  ()Ljava/lang/String;
+  getInvOps  ()[Ljava/lang/String;
+  click  (I)Z
+  useOn  (Lcom/projectx/game/items/Item;)Z
+  useOn  (Lcom/projectx/game/nxt/entity/npc/NPC;)Z
+  useOn  (Lcom/projectx/game/nxt/entity/location/SceneObject;)Z
+  useOn  (Lcom/projectx/game/nxt/entity/GroundItem;)Z
+  useOn-GIHPd1g  (I)Z
+  useOnTile  (III)Z
+  alch  ()Z
+  disassemble  ()Z
+  getDef  ()Lworld/gregs/voidps/cache/type/data/ObjType;
+  click  (Ljava/lang/String;)Z
+  varDomainVarBit  (II)I
+  varDomainVarBit  (I)I
+  isAugmented  ()Z
+  component1  ()I
+  component2  ()I
+  component3  ()Lcom/projectx/game/interfaces/IFSlot;
+  component4  ()Lcom/projectx/game/nxt/inventories/ObjVarDomain;
+  copy  (IILcom/projectx/game/interfaces/IFSlot;Lcom/projectx/game/nxt/inventories/ObjVarDomain;)Lcom/projectx/game/items/Item;
+[game.items.ItemDefinitionExtensionsKt]
+  static getMaterials  (Lworld/gregs/voidps/cache/type/data/ObjType;)Ljava/util/List;
+[game.map.MapSquare$Companion]
+  get  (IZ)Lcom/projectx/game/map/MapSquare;
+  MapSquare$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[game.map.MapSquare]
+  static field Companion  Lcom/projectx/game/map/MapSquare$Companion;
+  MapSquare  (IZ)V
+  MapSquare  (IZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  getMapSquareId  ()I
+  getObjects  ()[[[[Lcom/projectx/game/scene/CachedSceneObject;
+  setObjects  ([[[[Lcom/projectx/game/scene/CachedSceneObject;)V
+  getObjectList  ()Ljava/util/List;
+  setObjectList  (Ljava/util/List;)V
+  getNpcSpawns  ()Ljava/util/List;
+  setNpcSpawns  (Ljava/util/List;)V
+  load  ()Z
+  spawnObject  (Lcom/projectx/game/scene/CachedSceneObject;III)V
+[game.map.SceneRenderFlags]
+  static field INSTANCE  Lcom/projectx/game/map/SceneRenderFlags;
+  renderFlags  (III)I
+[game.math.Clickbox]
+  Clickbox  (FFFF)V
+  getX1  ()F
+  getY1  ()F
+  getX2  ()F
+  getY2  ()F
+  getWidth  ()F
+  getHeight  ()F
+  component1  ()F
+  component2  ()F
+  component3  ()F
+  component4  ()F
+  copy  (FFFF)Lcom/projectx/game/math/Clickbox;
+[game.math.ClickboxKt]
+  static getClickbox  (Lcom/projectx/game/nxt/entity/Entity;)Lcom/projectx/game/math/Clickbox;
+[game.math.WorldToScreen]
+  static field INSTANCE  Lcom/projectx/game/math/WorldToScreen;
+  worldToScreen  (Lcom/projectx/game/math/Vector3f;)Lcom/projectx/game/math/Vector2f;
+  getEstimatedTileCenter-gz8q2IU  (IF)Lcom/projectx/game/math/Vector2f;
+  getEstimatedTileCenter  (Lcom/projectx/game/math/Vector3f;)Lcom/projectx/game/math/Vector2f;
+[game.scene.CachedSceneObject]
+  CachedSceneObject  (Ljava/lang/foreign/MemorySegment;IIILworld/gregs/voidps/map/ObjectShape;BILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  getMemPointer  ()Ljava/lang/foreign/MemorySegment;
+  getId  ()I
+  getTypeId  ()I
+  getTile-aANnmZU  ()I
+  getShape  ()Lworld/gregs/voidps/map/ObjectShape;
+  getRotation  ()B
+  getDefs  ()Lworld/gregs/voidps/cache/type/data/LocType;
+  getExists  ()Z
+  getGraphNode  ()Ljava/lang/Void;
+  getSizeX  ()I
+  getSizeY  ()I
+  getFootprintX  ()I
+  getFootprintY  ()I
+  getTileX  ()I
+  getTileY  ()I
+  getPlane  ()I
+  getCenterX  ()D
+  getCenterY  ()D
+  distanceTo  (DD)D
+  occupiedTiles  ()Ljava/util/List;
+  interact  (I)Z
+  interact  (Ljava/lang/String;)Z
+  interactOrFirst  (Ljava/lang/String;)Z
+  target  ()Z
+  getSlot  ()I
+  getVisibleTypeId  ()I
+  isTransformHidden  ()Z
+  getDef  ()Lworld/gregs/voidps/cache/type/data/LocType;
+  getName  ()Ljava/lang/String;
+  hasOption  (Ljava/lang/String;)Z
+  name  ()Ljava/lang/String;
+  getGraphNode  ()Lcom/projectx/game/nxt/entity/GraphNode;
+  CachedSceneObject  (Ljava/lang/foreign/MemorySegment;IIILworld/gregs/voidps/map/ObjectShape;BLkotlin/jvm/internal/DefaultConstructorMarker;)V
+[profiling.JfrManager]
+  static field INSTANCE  Lcom/projectx/profiling/JfrManager;
+  isRunning  ()Z
+  getLastDumpPath  ()Ljava/nio/file/Path;
+  start  ()Z
+  stopAndDump  ()Ljava/nio/file/Path;
+[profiling.PlayerProfile$Companion]
+  PlayerProfile$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[profiling.PlayerProfile]
+  static field IDLE_LOGOUT_SECONDS  I
+  static field MAX_REFRESH_VARIANCE_SECONDS  I
+  static field MAX_REFRESH_SECONDS  I
+  static field MIN_REFRESH_SECONDS  I
+  PlayerProfile  ()V
+  getAfkLogoutRefreshSeconds  ()I
+  setAfkLogoutRefreshSeconds  (I)V
+  getAfkLogoutRefreshVariance  ()I
+  setAfkLogoutRefreshVariance  (I)V
+  getAfkLogoutRefreshKey  ()Lcom/projectx/game/input/Key;
+  setAfkLogoutRefreshKey  (Lcom/projectx/game/input/Key;)V
+  getGaussVariance  ()D
+  setGaussVariance  (D)V
+  getWalkPathClickTime  ()I
+  setWalkPathClickTime  (I)V
+  getFuturePathStepMin  ()I
+  setFuturePathStepMin  (I)V
+  getFuturePathStepMax  ()I
+  setFuturePathStepMax  (I)V
+  getWalkPathDeviation  ()I
+  setWalkPathDeviation  (I)V
+  getMinimapWalkPerc  ()I
+  setMinimapWalkPerc  (I)V
+  getInteractDistanceRange  ()I
+  setInteractDistanceRange  (I)V
+  getSynthInputEnabled  ()Z
+  setSynthInputEnabled  (Z)V
+  getSynthShadowDoActions  ()Z
+  setSynthShadowDoActions  (Z)V
+  getSynthModelPlayer  ()Ljava/lang/String;
+  setSynthModelPlayer  (Ljava/lang/String;)V
+  getSynthVisualizerEnabled  ()Z
+  setSynthVisualizerEnabled  (Z)V
+  getSynthSendToServer  ()Z
+  setSynthSendToServer  (Z)V
+  getSynthIdlePauseMinMs  ()J
+  setSynthIdlePauseMinMs  (J)V
+  getSynthIdlePauseMaxMs  ()J
+  setSynthIdlePauseMaxMs  (J)V
+  applyDefaults  ()V
+  getAfkLogoutMinMillis  ()J
+  getAfkLogoutMaxMillis  ()J
+[profiling.PlayerProfiles$Companion]
+  getDEFAULTS  ()Lcom/projectx/profiling/PlayerProfile;
+  get  ()Lcom/projectx/profiling/PlayerProfile;
+  getByName  (Ljava/lang/String;)Lcom/projectx/profiling/PlayerProfile;
+  PlayerProfiles$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[profiling.PlayerProfiles]
+  static field Companion  Lcom/projectx/profiling/PlayerProfiles$Companion;
+  PlayerProfiles  ()V
+[scene.SceneSnapshot$FineCoord]
+  SceneSnapshot$FineCoord  (FFF)V
+  getX  ()F
+  getY  ()F
+  getZ  ()F
+  component1  ()F
+  component2  ()F
+  component3  ()F
+  copy  (FFF)Lcom/projectx/scene/SceneSnapshot$FineCoord;
+[scene.SceneSnapshot$ItemView]
+  SceneSnapshot$ItemView  (ILjava/lang/String;IIIILcom/projectx/scene/SceneSnapshot$FineCoord;)V
+  getId  ()I
+  getName  ()Ljava/lang/String;
+  getAmount  ()I
+  getTileX  ()I
+  getTileY  ()I
+  getPlane  ()I
+  getFine  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  component1  ()I
+  component2  ()Ljava/lang/String;
+  component3  ()I
+  component4  ()I
+  component5  ()I
+  component6  ()I
+  component7  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  copy  (ILjava/lang/String;IIIILcom/projectx/scene/SceneSnapshot$FineCoord;)Lcom/projectx/scene/SceneSnapshot$ItemView;
+[scene.SceneSnapshot$NpcView]
+  SceneSnapshot$NpcView  (JIIILjava/lang/String;IIILcom/projectx/scene/SceneSnapshot$FineCoord;IIII)V
+  getPtrAddr  ()J
+  getServerIndex  ()I
+  getId  ()I
+  getTypeId  ()I
+  getName  ()Ljava/lang/String;
+  getTileX  ()I
+  getTileY  ()I
+  getPlane  ()I
+  getFine  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  getCurrentHealth  ()I
+  getMaxHealth  ()I
+  getAnimationId  ()I
+  getHiddenMenuOpFlags  ()I
+  component1  ()J
+  component2  ()I
+  component3  ()I
+  component4  ()I
+  component5  ()Ljava/lang/String;
+  component6  ()I
+  component7  ()I
+  component8  ()I
+  component9  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  component10  ()I
+  component11  ()I
+  component12  ()I
+  component13  ()I
+  copy  (JIIILjava/lang/String;IIILcom/projectx/scene/SceneSnapshot$FineCoord;IIII)Lcom/projectx/scene/SceneSnapshot$NpcView;
+[scene.SceneSnapshot$ObjectView]
+  SceneSnapshot$ObjectView  (JIILjava/lang/String;Ljava/lang/String;IIILcom/projectx/scene/SceneSnapshot$FineCoord;)V
+  getPtrAddr  ()J
+  getId  ()I
+  getTypeId  ()I
+  getName  ()Ljava/lang/String;
+  getShape  ()Ljava/lang/String;
+  getTileX  ()I
+  getTileY  ()I
+  getPlane  ()I
+  getFine  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  component1  ()J
+  component2  ()I
+  component3  ()I
+  component4  ()Ljava/lang/String;
+  component5  ()Ljava/lang/String;
+  component6  ()I
+  component7  ()I
+  component8  ()I
+  component9  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  copy  (JIILjava/lang/String;Ljava/lang/String;IIILcom/projectx/scene/SceneSnapshot$FineCoord;)Lcom/projectx/scene/SceneSnapshot$ObjectView;
+[scene.SceneSnapshot$Scene$Companion]
+  getEMPTY  ()Lcom/projectx/scene/SceneSnapshot$Scene;
+  SceneSnapshot$Scene$Companion  (Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+[scene.SceneSnapshot$Scene]
+  static field Companion  Lcom/projectx/scene/SceneSnapshot$Scene$Companion;
+  SceneSnapshot$Scene  (IIILjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+  getPlayerTileX  ()I
+  getPlayerTileY  ()I
+  getPlayerPlane  ()I
+  getNpcs  ()Ljava/util/List;
+  getObjects  ()Ljava/util/List;
+  getSpotAnims  ()Ljava/util/List;
+  getProjectiles  ()Ljava/util/List;
+  getItems  ()Ljava/util/List;
+  component1  ()I
+  component2  ()I
+  component3  ()I
+  component4  ()Ljava/util/List;
+  component5  ()Ljava/util/List;
+  component6  ()Ljava/util/List;
+  component7  ()Ljava/util/List;
+  component8  ()Ljava/util/List;
+  copy  (IIILjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lcom/projectx/scene/SceneSnapshot$Scene;
+[scene.SceneSnapshot$SimpleView]
+  SceneSnapshot$SimpleView  (JIIIILcom/projectx/scene/SceneSnapshot$FineCoord;)V
+  getPtrAddr  ()J
+  getId  ()I
+  getTileX  ()I
+  getTileY  ()I
+  getPlane  ()I
+  getFine  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  component1  ()J
+  component2  ()I
+  component3  ()I
+  component4  ()I
+  component5  ()I
+  component6  ()Lcom/projectx/scene/SceneSnapshot$FineCoord;
+  copy  (JIIIILcom/projectx/scene/SceneSnapshot$FineCoord;)Lcom/projectx/scene/SceneSnapshot$SimpleView;
+[scene.SceneSnapshot]
+  static field INSTANCE  Lcom/projectx/scene/SceneSnapshot;
+  collect  (I)Lcom/projectx/scene/SceneSnapshot$Scene;
+[store.AnnouncedDrops]
+  AnnouncedDrops  (J)V
+  AnnouncedDrops  (JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  announce  (Ljava/lang/String;IJ)V
+  unannounced  (Ljava/lang/String;IJ)I
+  AnnouncedDrops  ()V
+[store.PendingRunReports$Claimed]
+  PendingRunReports$Claimed  (Ljava/nio/file/Path;Lcom/google/gson/JsonObject;)V
+  getFile  ()Ljava/nio/file/Path;
+  getBody  ()Lcom/google/gson/JsonObject;
+[store.PendingRunReports]
+  PendingRunReports  (Ljava/nio/file/Path;)V
+  add  (Lcom/google/gson/JsonObject;)Ljava/nio/file/Path;
+  pending  ()Ljava/util/List;
+  claimAll  ()Ljava/util/List;
+  claim  (Ljava/nio/file/Path;)Lcom/projectx/store/PendingRunReports$Claimed;
+  done  (Lcom/projectx/store/PendingRunReports$Claimed;)V
+  giveBack  (Lcom/projectx/store/PendingRunReports$Claimed;)V
+  recoverStaleClaims  (J)V
+  checkpoint  (JLjava/util/List;)V
+  recoverOpenRuns  (JJLkotlin/jvm/functions/Function1;)I
+[util.Configuration]
+  static field INSTANCE  Lcom/projectx/util/Configuration;
+  getConfig  ()Lcom/projectx/util/PersistentConfig;
+  updateConfig  (Lcom/projectx/util/PersistentConfig;)V
+  saveFavoriteScripts  (Ljava/util/Set;)V
+  saveLibraryScripts  (Ljava/util/Set;)V
+  reloadConfig  ()V
+[util.DiscordWebhook]
+  static field INSTANCE  Lcom/projectx/util/DiscordWebhook;
+  sendDiscordNotification  (Ljava/lang/String;Ljava/lang/String;)V
+[util.EngineLog$StampingStream]
+  EngineLog$StampingStream  (Ljava/io/OutputStream;)V
+  println  (Ljava/lang/String;)V
+  println  (Ljava/lang/Object;)V
+  println  ()V
+[util.EngineLog]
+  static field INSTANCE  Lcom/projectx/util/EngineLog;
+  static field MAX_LINES  I
+  getLines  ()Ljava/util/concurrent/CopyOnWriteArrayList;
+  getFile  ()Ljava/io/File;
+  install  ()V
+  close  ()V
+[util.FeatureIds]
+  FeatureIds  (Ljava/lang/String;Lkotlin/jvm/functions/Function0;)V
+  getDisabled  ()Z
+  get  ()Ljava/lang/Object;
+[util.JsonFileManager]
+  static field INSTANCE  Lcom/projectx/util/JsonFileManager;
+  setGson  (Lcom/google/gson/Gson;)V
+  getGson  ()Lcom/google/gson/Gson;
+  loadJsonFile  (Ljava/io/File;Ljava/lang/reflect/Type;)Ljava/lang/Object;
+  fromJsonString  (Ljava/lang/String;Ljava/lang/reflect/Type;)Ljava/lang/Object;
+  saveJsonFile  (Ljava/lang/Object;Ljava/io/File;)V
+  toJson  (Ljava/lang/Object;)Ljava/lang/String;
+[util.Logger]
+  static field INSTANCE  Lcom/projectx/util/Logger;
+  getDateString  ()Ljava/lang/String;
+  handle  (Ljava/lang/Throwable;)V
+  log  (Ljava/lang/Object;Ljava/lang/Object;)V
+  log  (Ljava/lang/String;Ljava/lang/Object;)V
+  writeToFile  (Ljava/lang/String;Ljava/lang/String;)V
+  logError  (Ljava/lang/Throwable;)V
+  logError  (Ljava/lang/String;)V
+[util.PersistentConfig]
+  PersistentConfig  (Ljava/lang/String;ZZZLjava/lang/String;Ljava/lang/String;IZLjava/util/Set;Ljava/util/Set;ZZZILjava/lang/String;ZLjava/util/List;)V
+  PersistentConfig  (Ljava/lang/String;ZZZLjava/lang/String;Ljava/lang/String;IZLjava/util/Set;Ljava/util/Set;ZZZILjava/lang/String;ZLjava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+  getDiscordWebhookUrl  ()Ljava/lang/String;
+  getDiscordEnabled  ()Z
+  getSystemTrayEnabled  ()Z
+  getSoundEnabled  ()Z
+  getDiscordUsername  ()Ljava/lang/String;
+  getDiscordAvatarUrl  ()Ljava/lang/String;
+  getUiToggleKey  ()I
+  getMcpEnabled  ()Z
+  getFavoriteScripts  ()Ljava/util/Set;
+  getLibraryScripts  ()Ljava/util/Set;
+  getPacketLogEnabled  ()Z
+  getPacketLogUploadEnabled  ()Z
+  getPacketLogKeepLocalAfterUpload  ()Z
+  getPacketLogConsentVersion  ()I
+  getPacketLogEndpoint  ()Ljava/lang/String;
+  getPacketLogTextDumpEnabled  ()Z
+  getOverlayBounds  ()Ljava/util/List;
+  component1  ()Ljava/lang/String;
+  component2  ()Z
+  component3  ()Z
+  component4  ()Z
+  component5  ()Ljava/lang/String;
+  component6  ()Ljava/lang/String;
+  component7  ()I
+  component8  ()Z
+  component9  ()Ljava/util/Set;
+  component10  ()Ljava/util/Set;
+  component11  ()Z
+  component12  ()Z
+  component13  ()Z
+  component14  ()I
+  component15  ()Ljava/lang/String;
+  component16  ()Z
+  component17  ()Ljava/util/List;
+  copy  (Ljava/lang/String;ZZZLjava/lang/String;Ljava/lang/String;IZLjava/util/Set;Ljava/util/Set;ZZZILjava/lang/String;ZLjava/util/List;)Lcom/projectx/util/PersistentConfig;
+  PersistentConfig  ()V

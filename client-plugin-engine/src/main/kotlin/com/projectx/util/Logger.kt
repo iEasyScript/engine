@@ -5,11 +5,10 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 object Logger {
-
     private const val ERROR_LOG = "errorLog.log"
-    private val dateFormat = DateTimeFormatter.ofPattern("MM/dd/yy HH:mm:ss")
+    private val stamp = DateTimeFormatter.ofPattern("MM/dd/yy HH:mm:ss")
 
-    fun getDateString(): String = LocalDateTime.now().format(dateFormat)
+    fun getDateString(): String = LocalDateTime.now().format(stamp)
 
     fun handle(throwable: Throwable) {
         logError(throwable)
@@ -17,19 +16,29 @@ object Logger {
         throwable.printStackTrace()
     }
 
-    fun log(instance: Any, message: Any) = log(instance.javaClass.simpleName, message)
+    fun log(instance: Any, message: Any) {
+        log(instance.javaClass.simpleName, message)
+    }
 
-    fun log(className: String, message: Any) = println("[$className] $message")
+    fun log(className: String, message: Any) {
+        println("[$className] $message")
+    }
 
+    /** Appends a stamped CRLF line under `~/.projectx`; logging must never be the thing that fails. */
     fun writeToFile(fileName: String, text: String) {
-        runCatching {
-            val target = File(File(System.getProperty("user.home"), ".projectx"), fileName)
-            target.parentFile.mkdirs()
-            target.appendText("[${getDateString()}]:  $text\r\n", Charsets.UTF_8)
+        try {
+            val file = File(System.getProperty("user.home"), ".projectx/$fileName")
+            file.parentFile?.mkdirs()
+            file.appendText("[${getDateString()}]:  $text\r\n", Charsets.UTF_8)
+        } catch (_: Exception) {
         }
     }
 
-    fun logError(throwable: Throwable) = writeToFile(ERROR_LOG, "${Thread.currentThread().name}: ${throwable.stackTraceToString()}")
+    fun logError(throwable: Throwable) {
+        writeToFile(ERROR_LOG, "${Thread.currentThread().name}: ${throwable.stackTraceToString()}")
+    }
 
-    fun logError(message: String) = writeToFile(ERROR_LOG, message)
+    fun logError(message: String) {
+        writeToFile(ERROR_LOG, message)
+    }
 }

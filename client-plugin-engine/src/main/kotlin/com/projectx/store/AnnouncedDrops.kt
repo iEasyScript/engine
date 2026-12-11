@@ -1,30 +1,44 @@
 package com.projectx.store
 
-/**
- * Drops already reported from a chat announcement, so the same item seen later in a reward chest or on the floor is
- * not reported twice. A chest can sit unopened for a while, hence the long hold.
- */
-internal class AnnouncedDrops(private val holdMillis: Long = 30 * 60_000L) {
-    private class Held(var quantity: Int, val at: Long)
+import java.util.Locale
 
-    private val held = HashMap<String, MutableList<Held>>()
+/** Drops already reported from a chat announcement, so the same item found later in a chest is not reported again. */
+internal class AnnouncedDrops(private val holdMillis: Long = 30 * 60_000L) {
+    private class Announcement(val at: Long, var remaining: Int)
+
+    private val byName = HashMap<String, ArrayDeque<Announcement>>()
 
     fun announce(itemName: String, quantity: Int, now: Long) {
-        held.getOrPut(itemName.lowercase()) { ArrayList() } += Held(quantity, now)
+        forgetExpired(now)
+        if (quantity <= 0) return
+        byName.getOrPut(key(itemName)) { ArrayDeque() }.addLast(Announcement(now, quantity))
     }
 
-    /** How many of [quantity] were not already announced; those that were are used up. */
     fun unannounced(itemName: String, quantity: Int, now: Long): Int {
-        val entries = held[itemName.lowercase()] ?: return quantity
-        entries.removeIf { now - it.at > holdMillis }
+        forgetExpired(now)
+        if (quantity <= 0) return 0
+        val name = key(itemName)
+        val records = byName[name] ?: return quantity
         var left = quantity
-        for (entry in entries) {
-            val taken = minOf(entry.quantity, left)
-            entry.quantity -= taken
-            left -= taken
-            if (left == 0) break
+        while (left > 0 && records.isNotEmpty()) {
+            val oldest = records.first()
+            val used = minOf(left, oldest.remaining)
+            oldest.remaining -= used
+            left -= used
+            if (oldest.remaining == 0) records.removeFirst()
         }
-        entries.removeIf { it.quantity == 0 }
+        if (records.isEmpty()) byName.remove(name)
         return left
     }
+
+    private fun forgetExpired(now: Long) {
+        val names = byName.entries.iterator()
+        while (names.hasNext()) {
+            val records = names.next().value
+            records.removeAll { now - it.at > holdMillis }
+            if (records.isEmpty()) names.remove()
+        }
+    }
+
+    private fun key(itemName: String) = itemName.lowercase(Locale.ROOT)
 }

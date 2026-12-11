@@ -1,20 +1,22 @@
 package com.projectx.scene
 
 import com.projectx.game.bootstrap.Bootstrap
-import com.projectx.game.nxt.HeightMap
+import com.projectx.game.math.Vector3f
 import com.projectx.game.nxt.MainState
 import com.projectx.game.nxt.entity.SpotAnim
 import com.projectx.game.nxt.entity.npc.NPC
+import com.projectx.game.nxt.HeightMap
 import com.projectx.script.api.getAllObjectsWithinRange
 import com.projectx.script.api.groundItems
 import com.projectx.script.api.localPlayer
+import com.projectx.script.api.npcs
+import world.gregs.voidps.type.Tile
 
-/**
- * Collects nearby entities for the debug entity overlay. Called live from the overlay's `render()`,
- * which runs on the main-logic thread where the scene is stable — so there is nothing to cache. The
- * per-entity `runCatching` guards defend against transient half-built entities, not against threading.
- */
+/** Everything near the player, read live for the debug entity overlay and the hover inspector. */
 object SceneSnapshot {
+    private const val FINE_PER_TILE = 512
+    private const val FINE_HALF_TILE = 256
+
     data class FineCoord(val x: Float, val y: Float, val z: Float)
 
     data class NpcView(
@@ -45,24 +47,9 @@ object SceneSnapshot {
         val fine: FineCoord,
     )
 
-    data class SimpleView(
-        val ptrAddr: Long,
-        val id: Int,
-        val tileX: Int,
-        val tileY: Int,
-        val plane: Int,
-        val fine: FineCoord,
-    )
+    data class SimpleView(val ptrAddr: Long, val id: Int, val tileX: Int, val tileY: Int, val plane: Int, val fine: FineCoord)
 
-    data class ItemView(
-        val id: Int,
-        val name: String,
-        val amount: Int,
-        val tileX: Int,
-        val tileY: Int,
-        val plane: Int,
-        val fine: FineCoord,
-    )
+    data class ItemView(val id: Int, val name: String, val amount: Int, val tileX: Int, val tileY: Int, val plane: Int, val fine: FineCoord)
 
     data class Scene(
         val playerTileX: Int,
@@ -80,121 +67,108 @@ object SceneSnapshot {
     }
 
     fun collect(range: Int): Scene {
-        if (runCatching { Bootstrap.client.mainState }.getOrNull() != MainState.LOGGED_IN) return Scene.EMPTY
-        val playerTile = runCatching { localPlayer.tile }.getOrNull() ?: return Scene.EMPTY
-
-        val npcs = buildList {
-            runCatching {
-                val npcManager = Bootstrap.client.npcManager
-                for (hashCode in npcManager.indices) {
-                    if (hashCode <= 0) continue
-                    val npcPtr = npcManager[hashCode] ?: continue
-                    if (npcPtr.address() == 0L) continue
-                    val npc = NPC(npcPtr)
-                    if (!npc.exists()) continue
-                    runCatching {
-                        val t = npc.tile
-                        if (playerTile.getDistance(t) > range) return@runCatching
-                        val gnFine = npc.graphNode.tileFine
-                        add(NpcView(
-                            ptrAddr = npc.ptr.address(),
-                            serverIndex = npc.serverIndex,
-                            id = npc.id,
-                            typeId = npc.typeId,
-                            name = npc.name(),
-                            tileX = t.x,
-                            tileY = t.y,
-                            plane = t.plane,
-                            fine = FineCoord(gnFine.x, gnFine.y, gnFine.z),
-                            currentHealth = npc.currentHealth,
-                            maxHealth = npc.maxHealth,
-                            animationId = npc.animationId,
-                            hiddenMenuOpFlags = npc.hiddenMenuOpFlags,
-                        ))
-                    }
-                }
-            }
-        }
-
-        val objects = buildList {
-            runCatching {
-                for (obj in getAllObjectsWithinRange(range)) {
-                    runCatching {
-                        val name = obj.name()
-                        if (name.isBlank()) return@runCatching
-                        val gn = obj.graphNode ?: return@runCatching
-                        val fine = gn.tileFine
-                        val t = obj.tile
-                        add(ObjectView(
-                            ptrAddr = obj.memPointer.address(),
-                            id = obj.id,
-                            typeId = obj.visibleTypeId,
-                            name = name,
-                            shape = obj.shape.name,
-                            tileX = t.x,
-                            tileY = t.y,
-                            plane = t.plane,
-                            fine = FineCoord(fine.x, fine.y, fine.z),
-                        ))
-                    }
-                }
-            }
-        }
-
-        val spotAnims = buildList {
-            runCatching {
-                for (saPtr in Bootstrap.client.spotAnimManager) {
-                    runCatching {
-                        val sa = SpotAnim(saPtr)
-                        val t = sa.tile
-                        if (playerTile.getDistance(t) > range) return@runCatching
-                        val f = sa.graphNode.tileFine
-                        add(SimpleView(sa.ptr.address(), sa.id, t.x, t.y, t.plane,
-                            FineCoord(f.x, f.y, f.z)))
-                    }
-                }
-            }
-        }
-
-        val projectiles = buildList {
-            runCatching {
-                for (p in Bootstrap.client.projectileList) {
-                    runCatching {
-                        val t = p.tile
-                        if (playerTile.getDistance(t) > range) return@runCatching
-                        val f = p.graphNode.tileFine
-                        add(SimpleView(p.ptr.address(), p.id, t.x, t.y, t.plane,
-                            FineCoord(f.x, f.y, f.z)))
-                    }
-                }
-            }
-        }
-
-        val items = buildList {
-            runCatching {
-                for (gi in groundItems) {
-                    runCatching {
-                        val t = gi.tile
-                        if (playerTile.getDistance(t) > range) return@runCatching
-                        val tx = t.x * 512f + 256f
-                        val ty = t.y * 512f + 256f
-                        val tz = HeightMap.fineHeight(t)?.toFloat() ?: 0f
-                        add(ItemView(gi.id, gi.name, gi.amount, t.x, t.y, t.plane,
-                            FineCoord(tx, ty, tz)))
-                    }
-                }
-            }
-        }
-
+        if (Bootstrap.client.mainState != MainState.LOGGED_IN) return Scene.EMPTY
+        val here = localPlayer.tile
+        val near = { tile: Tile -> inRange(here, tile, range) }
         return Scene(
-            playerTileX = playerTile.x,
-            playerTileY = playerTile.y,
-            playerPlane = playerTile.plane,
-            npcs = npcs,
-            objects = objects,
-            spotAnims = spotAnims,
-            projectiles = projectiles,
-            items = items,
+            playerTileX = here.x,
+            playerTileY = here.y,
+            playerPlane = here.plane,
+            npcs = gather { npcViews(near, it) },
+            objects = gather { objectViews(here, range, it) },
+            spotAnims = gather { spotAnimViews(near, it) },
+            projectiles = gather { projectileViews(near, it) },
+            items = gather { itemViews(near, it) },
         )
     }
+
+    internal fun inRange(player: Tile, tile: Tile, range: Int): Boolean = tile.plane == player.plane && player.getDistance(tile) <= range
+
+    private inline fun <T> gather(fill: (MutableList<T>) -> Unit): List<T> {
+        val views = ArrayList<T>()
+        try {
+            fill(views)
+        } catch (_: Exception) {
+        }
+        return views
+    }
+
+    private fun npcViews(near: (Tile) -> Boolean, into: MutableList<NpcView>) {
+        for ((index, npc) in npcs) {
+            if (index <= 0 || !npc.exists() || !near(npc.tile)) continue
+            into += npcView(npc)
+        }
+    }
+
+    private fun npcView(npc: NPC): NpcView {
+        val tile = npc.tile
+        return NpcView(
+            ptrAddr = npc.ptr.address(),
+            serverIndex = npc.serverIndex,
+            id = npc.id,
+            typeId = npc.typeId,
+            name = npc.name(),
+            tileX = tile.x,
+            tileY = tile.y,
+            plane = tile.plane,
+            fine = npc.graphNode.tileFine.toFine(),
+            currentHealth = npc.currentHealth,
+            maxHealth = npc.maxHealth,
+            animationId = npc.animationId,
+            hiddenMenuOpFlags = npc.hiddenMenuOpFlags,
+        )
+    }
+
+    private fun objectViews(here: Tile, range: Int, into: MutableList<ObjectView>) {
+        for (obj in getAllObjectsWithinRange(range)) {
+            if (!inRange(here, obj.tile, range)) continue
+            val name = obj.name()
+            val node = obj.graphNode ?: continue
+            if (name.isBlank()) continue
+            val tile = obj.tile
+            into += ObjectView(
+                ptrAddr = obj.memPointer.address(),
+                id = obj.id,
+                typeId = obj.visibleTypeId,
+                name = name,
+                shape = obj.shape.name,
+                tileX = tile.x,
+                tileY = tile.y,
+                plane = tile.plane,
+                fine = node.tileFine.toFine(),
+            )
+        }
+    }
+
+    private fun spotAnimViews(near: (Tile) -> Boolean, into: MutableList<SimpleView>) {
+        for (pointer in Bootstrap.client.spotAnimManager) {
+            val anim = SpotAnim(pointer)
+            val tile = anim.tile
+            if (near(tile)) into += SimpleView(pointer.address(), anim.id, tile.x, tile.y, tile.plane, anim.graphNode.tileFine.toFine())
+        }
+    }
+
+    private fun projectileViews(near: (Tile) -> Boolean, into: MutableList<SimpleView>) {
+        for (projectile in Bootstrap.client.projectileList) {
+            val tile = projectile.tile
+            if (near(tile)) {
+                into += SimpleView(projectile.ptr.address(), projectile.id, tile.x, tile.y, tile.plane, projectile.graphNode.tileFine.toFine())
+            }
+        }
+    }
+
+    private fun itemViews(near: (Tile) -> Boolean, into: MutableList<ItemView>) {
+        for (item in groundItems) {
+            val tile = item.tile
+            if (near(tile)) into += ItemView(item.id, item.name, item.amount, tile.x, tile.y, tile.plane, groundFine(tile))
+        }
+    }
+
+    internal fun groundFine(tile: Tile, heightOf: (Int, Int, Int) -> Int? = HeightMap::fineHeight): FineCoord {
+        val fineX = tile.x * FINE_PER_TILE + FINE_HALF_TILE
+        val fineY = tile.y * FINE_PER_TILE + FINE_HALF_TILE
+        return FineCoord(fineX.toFloat(), fineY.toFloat(), (heightOf(tile.plane, fineX, fineY) ?: 0).toFloat())
+    }
+
+    private fun Vector3f.toFine() = FineCoord(x, y, z)
 }

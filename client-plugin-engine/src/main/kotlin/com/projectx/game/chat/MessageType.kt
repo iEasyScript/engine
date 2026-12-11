@@ -1,5 +1,6 @@
 package com.projectx.game.chat
 
+/** The client's chat message type ids. */
 enum class MessageType(val id: Int) {
     UNFILTERABLE(0),
     STAFF_CHAT(1),
@@ -126,7 +127,9 @@ enum class MessageType(val id: Int) {
     GLOBAL_ANNOUNCEMENT(137);
 
     companion object {
+        private val byId = entries.associateBy { it.id }
+
         @JvmStatic
-        fun forId(id: Int): MessageType? = entries.firstOrNull { it.id == id }
+        fun forId(id: Int): MessageType? = byId[id]
     }
 }

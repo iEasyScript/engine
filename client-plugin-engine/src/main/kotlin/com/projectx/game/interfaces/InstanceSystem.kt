@@ -8,22 +8,10 @@ import com.projectx.script.api.interfaces
 import com.projectx.script.api.isDialogOpen
 import com.projectx.script.api.varcs
 import com.projectx.script.api.varps
+import com.projectx.util.FeatureIds
+import com.projectx.util.gaussian
 import world.gregs.voidps.gameval.Gameval
-
-private const val INSTANCE_SYSTEM_INTERFACE_ID = 1591
-
-/** Resolved by dev-name so a component-id reshuffle fails loudly at load instead of silently clicking
- *  whatever now sits at a stale id — 1591 has already drifted once (start was 60, now 56). */
-private fun boxSlot(name: String) =
-    Gameval.requireComponentHash("boss_instance:$name").let { IFSlot(it shr 16, it and 0xFFFF) }
-
-private const val INSTANCE_EXPIRY_TIME_ID = 9925
-private const val CLIENT_TIMER_TICK_ID = 6930
-private const val TICK_SMOOTHING_OFFSET_ID = 6932
-private const val PREVIOUS_TICK_POSITION_ID = 6931
-private const val TICKS_PER_MINUTE = 3000
-private const val TICKS_PER_SECOND = 50
-private const val MILLISECONDS_PER_TICK = 20
+import java.util.Locale
 
 data class InstanceDetails(
     val name: String,
@@ -31,176 +19,235 @@ data class InstanceDetails(
     val maxPlayers: Int,
     val minCombat: Int,
     val spawnSpeed: String,
-    val protection: String
+    val protection: String,
 )
 
+/** The boss-instance setup window, `boss_instance`. */
 class InstanceSystem {
+    private class Components(
+        val cost: IFSlot,
+        val bossName: IFSlot,
+        val playerCountDown: IFSlot,
+        val playerCountUp: IFSlot,
+        val playerCount: IFSlot,
+        val combatLevelDown: IFSlot,
+        val combatLevelUp: IFSlot,
+        val combatLevel: IFSlot,
+        val spawnSpeedLeft: IFSlot,
+        val spawnSpeedRight: IFSlot,
+        val spawnSpeed: IFSlot,
+        val protectionLeft: IFSlot,
+        val protectionRight: IFSlot,
+        val protection: IFSlot,
+        val start: IFSlot,
+        val join: IFSlot,
+        val rejoin: IFSlot,
+        val nameEntryList: IFSlot,
+        val expiryVarp: Int,
+        val timerVarc: Int,
+        val elapsedVarc: Int,
+        val offsetVarc: Int,
+    )
+
     companion object {
-        private val instanceCostSlot = boxSlot("item_text")
-        private val instanceNameSlot = boxSlot("bossname_text")
+        private const val INTERFACE_ID = 1591
+        private const val DEFAULT_MAX_PLAYERS = 1
+        private const val DEFAULT_MIN_COMBAT = 3
+        private const val YES = "Yes"
 
-        private val subtractMaxPlayersSlot = boxSlot("playercount_sub_button")
-        private val addMaxPlayersSlot = boxSlot("playercount_add_button")
-        private val valueMaxPlayersSlot = boxSlot("playercount_text")
-
-        private val subtractMinCombatSlot = boxSlot("combatlevel_sub_button")
-        private val addMinCombatSlot = boxSlot("combatlevel_add_button")
-        private val valueMinCombatSlot = boxSlot("combatlevel_text")
-
-        private val cycleLeftSpawnSpeedSlot = boxSlot("spawnspeed_sub_button")
-        private val cycleRightSpawnSpeedSlot = boxSlot("spawnspeed_add_button")
-        private val valueSpawnSpeedSlot = boxSlot("spawnspeed_text")
-
-        private val cycleLeftProtectionSlot = boxSlot("protection_sub_button")
-        private val cycleRightProtectionSlot = boxSlot("protection_add_button")
-        private val valueProtectionSlot = boxSlot("protection_text")
-
-        private val startInstanceSlot = boxSlot("start_instance")
-        private val joinInstanceSlot = boxSlot("join_instance")
-        private val rejoinInstanceSlot = boxSlot("rejoin_instance")
+        private val ids = FeatureIds("InstanceSystem") {
+            fun slot(name: String) = Gameval.requireComponentHash(name).let { IFSlot(it ushr 16, it and 0xFFFF) }
+            fun window(name: String) = slot("boss_instance:$name")
+            val nameEntry = Gameval.requireComponentHash("meslayer:mes_layer")
+            Components(
+                cost = window("item_text"),
+                bossName = window("bossname_text"),
+                playerCountDown = window("playercount_sub_button"),
+                playerCountUp = window("playercount_add_button"),
+                playerCount = window("playercount_text"),
+                combatLevelDown = window("combatlevel_sub_button"),
+                combatLevelUp = window("combatlevel_add_button"),
+                combatLevel = window("combatlevel_text"),
+                spawnSpeedLeft = window("spawnspeed_sub_button"),
+                spawnSpeedRight = window("spawnspeed_add_button"),
+                spawnSpeed = window("spawnspeed_text"),
+                protectionLeft = window("protection_sub_button"),
+                protectionRight = window("protection_add_button"),
+                protection = window("protection_text"),
+                start = window("start_instance"),
+                join = window("join_instance"),
+                rejoin = window("rejoin_instance"),
+                nameEntryList = IFSlot(nameEntry ushr 16, nameEntry and 0xFFFF, 0),
+                expiryVarp = Gameval.requireId(Gameval.VAR_PLAYER, "boss_instance_expiry_time_timer"),
+                timerVarc = Gameval.requireId(Gameval.VAR_CLIENT, "boss_instance_timer_seconds"),
+                elapsedVarc = Gameval.requireId(Gameval.VAR_CLIENT, "boss_instance_client_timer_seconds_elapsed"),
+                offsetVarc = Gameval.requireId(Gameval.VAR_CLIENT, "boss_instance_timer_second_offset"),
+            )
+        }
 
         @JvmStatic
-        fun isOpen() = interfaces.isOpen(INSTANCE_SYSTEM_INTERFACE_ID)
-
-        private fun getComponentText(slot: IFSlot): String =
-            interfaces[slot.interfaceId]?.get(slot.componentId)?.text ?: ""
-
-        private fun getComponentInt(slot: IFSlot, default: Int = 0): Int =
-            getComponentText(slot).toIntOrNull() ?: default
+        fun isOpen(): Boolean = interfaces.isOpen(INTERFACE_ID)
 
         @JvmStatic
         val instanceDetails: InstanceDetails?
-            get() = if (!isOpen()) null else InstanceDetails(
-                name = getComponentText(instanceNameSlot),
-                cost = getComponentText(instanceCostSlot),
-                maxPlayers = getComponentInt(valueMaxPlayersSlot, 1),
-                minCombat = getComponentInt(valueMinCombatSlot, 3),
-                spawnSpeed = getComponentText(valueSpawnSpeedSlot),
-                protection = getComponentText(valueProtectionSlot)
-            )
+            get() {
+                val window = ids.get() ?: return null
+                if (!isOpen()) return null
+                return detailsOf(
+                    name = textOf(window.bossName),
+                    cost = textOf(window.cost),
+                    playerCount = textOf(window.playerCount),
+                    combatLevel = textOf(window.combatLevel),
+                    spawnSpeed = textOf(window.spawnSpeed),
+                    protection = textOf(window.protection),
+                )
+            }
 
         @JvmStatic
         fun setMaxPlayers(increase: Boolean) {
-            val slot = if (increase) addMaxPlayersSlot else subtractMaxPlayersSlot
-            slot.click(1)
+            ids.get()?.let { (if (increase) it.playerCountUp else it.playerCountDown).click() }
         }
 
         @JvmStatic
         fun setMinCombat(increase: Boolean) {
-            val slot = if (increase) addMinCombatSlot else subtractMinCombatSlot
-            slot.click(1)
+            ids.get()?.let { (if (increase) it.combatLevelUp else it.combatLevelDown).click() }
         }
 
         @JvmStatic
         fun cycleSpawnSpeed(cycleRight: Boolean) {
-            val slot = if (cycleRight) cycleRightSpawnSpeedSlot else cycleLeftSpawnSpeedSlot
-            slot.click(1)
+            ids.get()?.let { (if (cycleRight) it.spawnSpeedRight else it.spawnSpeedLeft).click() }
         }
 
         @JvmStatic
         fun cycleProtection(cycleRight: Boolean) {
-            val slot = if (cycleRight) cycleRightProtectionSlot else cycleLeftProtectionSlot
-            slot.click(1)
+            ids.get()?.let { (if (cycleRight) it.protectionRight else it.protectionLeft).click() }
         }
 
         @JvmStatic
-        fun startInstance() = startInstanceSlot.click(1)
+        fun startInstance(): Boolean = ids.get()?.start?.click() == true
 
         @JvmStatic
-        fun rejoinInstance() = rejoinInstanceSlot.click(1)
+        fun rejoinInstance(): Boolean = ids.get()?.rejoin?.click() == true
 
-
+        /** Joins another player's instance: the name-entry list opens and its first row is the last name entered. */
         @JvmSynthetic
         suspend fun Script.joinInstance() {
-            joinInstanceSlot.click(1)
-            delay(600, 100)
-            IFSlot(1469, 1, 0).click() //last entered player name click?
+            val window = ids.get() ?: return
+            if (!window.join.click()) return
+            val nameEntry = window.nameEntryList
+            waitThenDelayUntil(gaussian(300L, 2_500L), gaussian(3_000L, 90_000L)) { interfaces.isOpen(nameEntry.interfaceId) }
+            nameEntry.click()
         }
 
         @JvmStatic
         fun debugComponents() {
-            println("=== Instance Interface Debug ===")
-            println("Is interface open: ${isOpen()}")
-
-            if (!isOpen()) {
-                println("Instance interface is not open")
+            println("[InstanceSystem] interface $INTERFACE_ID is ${if (isOpen()) "open" else "closed"}")
+            if (!isOpen()) return
+            val details = instanceDetails
+            if (details == null) {
+                println("[InstanceSystem] No instance details available")
                 return
             }
-
-            println("\n=== Parsed Instance Details ===")
-            instanceDetails?.let { details ->
-                println("Instance Name: ${details.name}")
-                println("Instance Cost: ${details.cost}")
-                println("Max Players: ${details.maxPlayers}")
-                println("Min Combat: ${details.minCombat}")
-                println("Spawn Speed: ${details.spawnSpeed}")
-                println("Protection: ${details.protection}")
-            } ?: println("No instance details available")
-
-            println("===========================")
+            println("[InstanceSystem] Boss: ${details.name}")
+            println("[InstanceSystem] Cost: ${details.cost}")
+            println("[InstanceSystem] Max players: ${details.maxPlayers}")
+            println("[InstanceSystem] Min combat: ${details.minCombat}")
+            println("[InstanceSystem] Spawn speed: ${details.spawnSpeed}")
+            println("[InstanceSystem] Protection: ${details.protection}")
         }
 
         @JvmStatic
         fun getTimeRemainingMs(): Long {
-            val instanceExpiryTimeMinutes = varps.getVar(INSTANCE_EXPIRY_TIME_ID)
-            val minutesRemaining = (instanceExpiryTimeMinutes - currentTimeMins - 1).toLong()
-
-            if (minutesRemaining < 0) return 0L
-
-            val clientTimerTick = varcs.getVar(CLIENT_TIMER_TICK_ID) % TICKS_PER_MINUTE
-            val tickSmoothingOffset = varcs.getVar(TICK_SMOOTHING_OFFSET_ID)
-            val previousTickPosition = varcs.getVar(PREVIOUS_TICK_POSITION_ID)
-
-            val adjustedOffset = if (previousTickPosition > 50) {
-                val currentTickPosition = (clientTimerTick + tickSmoothingOffset % TICKS_PER_SECOND)
-                val positionDiff = (previousTickPosition % TICKS_PER_SECOND) - (currentTickPosition % TICKS_PER_SECOND)
-                if (positionDiff != 0) tickSmoothingOffset + positionDiff else tickSmoothingOffset
-            } else
-                tickSmoothingOffset
-
-            val finalTickPosition = (clientTimerTick + adjustedOffset % TICKS_PER_SECOND)
-            val ticksRemaining = TICKS_PER_MINUTE - finalTickPosition
-            val totalMilliseconds = minutesRemaining * 60 * 1000 + ticksRemaining * MILLISECONDS_PER_TICK
-
-            return maxOf(0L, totalMilliseconds)
+            val vars = ids.get() ?: return 0L
+            return timeRemainingMs(
+                expiryMinute = varps.getVar(vars.expiryVarp),
+                nowMinute = (System.currentTimeMillis() / MILLIS_PER_MINUTE).toInt(),
+                timer = varcs.getVar(vars.timerVarc),
+                offset = varcs.getVar(vars.offsetVarc),
+                elapsed = varcs.getVar(vars.elapsedVarc),
+            )
         }
 
         @JvmStatic
-        fun getFormattedTimeRemaining(): String {
-            val millisRemaining = getTimeRemainingMs()
-            if (millisRemaining == 0L) return "00:00"
+        fun getFormattedTimeRemaining(): String = formatRemaining(getTimeRemainingMs())
 
-            val totalSeconds = millisRemaining / 1000
-            val hours = totalSeconds / 3600
-            val minutes = (totalSeconds % 3600) / 60
-            val seconds = totalSeconds % 60
+        @JvmStatic
+        fun isExpired(): Boolean = getTimeRemainingMs() == 0L
 
-            return if (hours > 0)
-                String.format("%02d:%02d:%02d", hours, minutes, seconds)
-            else
-                String.format("%02d:%02d", minutes, seconds)
+        @JvmStatic
+        fun hasOngoingInstance(): Boolean = getTimeRemainingMs() > 0L
+
+        private fun textOf(slot: IFSlot): String = interfaces.getComponent(slot.interfaceId, slot.componentId)?.text.orEmpty()
+
+        internal fun detailsOf(
+            name: String,
+            cost: String,
+            playerCount: String,
+            combatLevel: String,
+            spawnSpeed: String,
+            protection: String,
+        ) = InstanceDetails(
+            name = name,
+            cost = cost,
+            maxPlayers = playerCount.trim().toIntOrNull() ?: DEFAULT_MAX_PLAYERS,
+            minCombat = combatLevel.trim().toIntOrNull() ?: DEFAULT_MIN_COMBAT,
+            spawnSpeed = spawnSpeed,
+            protection = protection,
+        )
+
+        private const val MILLIS_PER_MINUTE = 60_000L
+        private const val TICK_MS = 20L
+        private const val TICKS_PER_SECOND = 50
+        private const val TICKS_PER_MINUTE = 3_000
+
+        /**
+         * Whole minutes from the expiry varp, plus what is left of this minute from the client's own countdown, which
+         * runs in 20 ms ticks. Mixing the wall-clock minute with client ticks can read 0 early in the last minute.
+         */
+        internal fun timeRemainingMs(expiryMinute: Int, nowMinute: Int, timer: Int, offset: Int, elapsed: Int): Long {
+            val wholeMinutes = expiryMinute - nowMinute - 1
+            if (wholeMinutes < 0) return 0L
+            val minuteTicks = timer % TICKS_PER_MINUTE
+            val position = minuteTicks + secondOffset(minuteTicks, offset, elapsed) % TICKS_PER_SECOND
+            val total = wholeMinutes * MILLIS_PER_MINUTE + (TICKS_PER_MINUTE - position) * TICK_MS
+            return total.coerceAtLeast(0L)
         }
 
-        @JvmStatic
-        fun isExpired() = getTimeRemainingMs() == 0L
+        private fun secondOffset(minuteTicks: Int, offset: Int, elapsed: Int): Int {
+            if (elapsed <= TICKS_PER_SECOND) return offset
+            val uncorrected = minuteTicks + offset % TICKS_PER_SECOND
+            val drift = elapsed % TICKS_PER_SECOND - uncorrected % TICKS_PER_SECOND
+            return offset + drift
+        }
 
-        @JvmStatic
-        fun hasOngoingInstance() = getTimeRemainingMs() > 0L
+        internal fun formatRemaining(millis: Long): String {
+            if (millis == 0L) return "00:00"
+            val seconds = millis / 1000
+            val hours = seconds / 3600
+            val minutes = seconds % 3600 / 60
+            val secs = seconds % 60
+            return if (hours > 0) {
+                String.format(Locale.ROOT, "%02d:%02d:%02d", hours, minutes, secs)
+            } else {
+                String.format(Locale.ROOT, "%02d:%02d", minutes, secs)
+            }
+        }
 
-        private val currentTimeMins get() = (System.currentTimeMillis() / 60000).toInt()
+        internal fun yesOptionVisible(): Boolean = dialogueOptionVisible(YES)
     }
 }
 
+/** Answers yes to the instance confirmation, or presses space to move the dialogue on to it. */
 @JvmSynthetic
 suspend fun Script.confirmInstanceDialogue(): Boolean {
-    if (dialogueOptionVisible("Yes")) {
+    if (InstanceSystem.yesOptionVisible()) {
         continueDialogueContaining("Yes")
-        waitThenDelayUntil(1200, 10000) { !isDialogOpen() }
+        waitThenDelayUntil(1200L, 10_000L) { !isDialogOpen() }
         return true
     }
     if (isDialogOpen()) {
         clickKey(' ')
-        waitThenDelayUntil(900, 5000) { dialogueOptionVisible("Yes") || !isDialogOpen() }
+        waitThenDelayUntil(900L, 5_000L) { InstanceSystem.yesOptionVisible() || !isDialogOpen() }
         return true
     }
     return false
@@ -210,11 +257,8 @@ suspend fun Script.confirmInstanceDialogue(): Boolean {
 suspend fun Script.startOrRejoinInstance(): Boolean {
     if (confirmInstanceDialogue()) return true
     if (!InstanceSystem.isOpen()) return false
-    val entered =
-        if (InstanceSystem.hasOngoingInstance()) InstanceSystem.rejoinInstance() else InstanceSystem.startInstance()
-    if (entered) {
-        waitThenDelayUntil(1200, 10000) { !InstanceSystem.isOpen() || isDialogOpen() }
-        return true
-    }
-    return false
+    val fired = if (InstanceSystem.hasOngoingInstance()) InstanceSystem.rejoinInstance() else InstanceSystem.startInstance()
+    if (!fired) return false
+    waitThenDelayUntil(1200L, 10_000L) { !InstanceSystem.isOpen() || isDialogOpen() }
+    return true
 }

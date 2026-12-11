@@ -3,38 +3,42 @@ package com.projectx.store
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import java.nio.file.AtomicMoveNotSupportedException
+import com.projectx.util.JsonFileManager
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.time.Duration
 import java.util.UUID
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 
 /**
- * Run reports waiting for the site, one file each so several clients share the folder; claimed by rename so none is
- * sent twice. A client's unfinished runs sit in `open-<pid>.json` and become CLIENT_CLOSED reports once it has gone.
+ * Run reports waiting for the website, one file each so several clients can share the folder. Claiming renames the
+ * file, so no report is sent twice; a client's unfinished runs wait in `open-<pid>.json` until that client is gone.
  */
 internal class PendingRunReports(private val dir: Path) {
     class Claimed(val file: Path, val body: JsonObject)
 
     fun add(body: JsonObject): Path {
         Files.createDirectories(dir)
-        val file = dir.resolve("$REPORT${UUID.randomUUID()}$PENDING")
-        write(file, body.toString())
+        val file = dir.resolve("$REPORT_PREFIX${UUID.randomUUID()}$JSON")
+        JsonFileManager.writeAtomically(file, body.toString())
         return file
     }
 
-    fun pending(): List<Path> = list().filter { it.name.startsWith(REPORT) && it.name.endsWith(PENDING) }
+    fun pending(): List<Path> = files { it.startsWith(REPORT_PREFIX) && it.endsWith(JSON) }
 
     fun claimAll(): List<Claimed> = pending().mapNotNull(::claim)
 
     fun claim(file: Path): Claimed? {
         val claimed = file.resolveSibling(file.name + SENDING)
-        if (!move(file, claimed)) return null
-        val body = runCatching { JsonParser.parseString(Files.readString(claimed)).asJsonObject }.getOrNull()
+        try {
+            Files.move(file, claimed, ATOMIC_MOVE)
+        } catch (_: IOException) {
+            return null
+        }
+        val body = readObject(claimed)
         if (body == null) {
             Files.deleteIfExists(claimed)
             return null
@@ -47,12 +51,13 @@ internal class PendingRunReports(private val dir: Path) {
     }
 
     fun giveBack(claimed: Claimed) {
-        move(claimed.file, claimed.file.resolveSibling(claimed.file.name.removeSuffix(SENDING)))
+        release(claimed.file)
     }
 
     fun recoverStaleClaims(now: Long) {
-        list().filter { it.name.startsWith(REPORT) && it.name.endsWith(SENDING) && now - modified(it) > STALE_CLAIM.toMillis() }
-            .forEach { move(it, it.resolveSibling(it.name.removeSuffix(SENDING))) }
+        files { it.startsWith(REPORT_PREFIX) && it.endsWith(SENDING) }
+            .filter { now - lastModified(it) > STALE_CLAIM.toMillis() }
+            .forEach(::release)
     }
 
     fun checkpoint(pid: Long, runs: List<JsonObject>) {
@@ -62,48 +67,61 @@ internal class PendingRunReports(private val dir: Path) {
             return
         }
         Files.createDirectories(dir)
-        write(file, JsonArray().also { array -> runs.forEach(array::add) }.toString())
+        val array = JsonArray().apply { runs.forEach { add(it) } }
+        JsonFileManager.writeAtomically(file, array.toString())
     }
 
-    /** This process's own runs are from an earlier engine load, so they count as abandoned too. */
     fun recoverOpenRuns(selfPid: Long, now: Long, alive: (Long) -> Boolean): Int {
         var recovered = 0
-        for (file in list()) {
+        for (file in files { OPEN.matches(it) }) {
             val pid = OPEN.matchEntire(file.name)?.groupValues?.get(1)?.toLongOrNull() ?: continue
-            val abandoned = pid == selfPid || !alive(pid) || now - modified(file) > STALE_OPEN.toMillis()
+            val abandoned = pid == selfPid || !alive(pid) || now - lastModified(file) > STALE_OPEN.toMillis()
             if (!abandoned) continue
-            val runs = runCatching { JsonParser.parseString(Files.readString(file)).asJsonArray }.getOrNull()
-            runs?.forEach { run -> if (run.isJsonObject) add(run.asJsonObject).also { recovered++ } }
+            for (run in readRuns(file)) {
+                add(run)
+                recovered++
+            }
             Files.deleteIfExists(file)
         }
         return recovered
     }
 
-    private fun openFile(pid: Long) = dir.resolve("open-$pid.json")
+    private fun files(named: (String) -> Boolean): List<Path> {
+        if (!Files.isDirectory(dir)) return emptyList()
+        return Files.list(dir).use { entries -> entries.filter { it.isRegularFile() && named(it.name) }.toList() }
+    }
 
-    private fun list(): List<Path> =
-        if (Files.isDirectory(dir)) dir.listDirectoryEntries().filter { it.isRegularFile() } else emptyList()
-
-    private fun modified(file: Path) = runCatching { Files.getLastModifiedTime(file).toMillis() }.getOrDefault(0L)
-
-    private fun write(file: Path, text: String) {
-        val partial = file.resolveSibling(file.name + ".part")
-        Files.writeString(partial, text)
+    private fun release(claimedFile: Path) {
         try {
-            Files.move(partial, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(partial, file, StandardCopyOption.REPLACE_EXISTING)
+            Files.move(claimedFile, claimedFile.resolveSibling(claimedFile.name.removeSuffix(SENDING)), ATOMIC_MOVE)
+        } catch (_: IOException) {
         }
     }
 
-    private fun move(from: Path, to: Path): Boolean = runCatching {
-        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE)
-        true
-    }.getOrDefault(false)
+    private fun openFile(pid: Long): Path = dir.resolve("open-$pid$JSON")
+
+    private fun lastModified(file: Path): Long = try {
+        Files.getLastModifiedTime(file).toMillis()
+    } catch (_: IOException) {
+        0L
+    }
+
+    private fun readObject(file: Path): JsonObject? = try {
+        JsonParser.parseString(Files.readString(file)).takeIf { it.isJsonObject }?.asJsonObject
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun readRuns(file: Path): List<JsonObject> = try {
+        JsonParser.parseString(Files.readString(file)).takeIf { it.isJsonArray }?.asJsonArray
+            ?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
+    } catch (_: Exception) {
+        emptyList()
+    }
 
     private companion object {
-        const val REPORT = "run-"
-        const val PENDING = ".json"
+        const val REPORT_PREFIX = "run-"
+        const val JSON = ".json"
         const val SENDING = ".sending"
         val OPEN = Regex("""open-(\d+)\.json""")
         val STALE_CLAIM: Duration = Duration.ofMinutes(2)

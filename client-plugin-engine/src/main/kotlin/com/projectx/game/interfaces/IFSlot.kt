@@ -3,77 +3,76 @@ package com.projectx.game.interfaces
 import com.projectx.game.nxt.DoActionOpcode
 import com.projectx.game.nxt.interfaces.InterfaceComponent
 import com.projectx.script.api.interfaces
-import com.projectx.util.hashFromInterface
 
+private const val SIXPLUS_OPTION = 6
+
+/**
+ * One interface component, or one slot of a container component, that scripts click. Equality is identity:
+ * `Item` equality is built on it.
+ */
 class IFSlot(val interfaceId: Int, val componentId: Int, val slotId: Int = -1) {
-    val hash = hashFromInterface(interfaceId, componentId)
-
-    // Some windows keep their first component hidden while on screen, which fails the parent's open check; the
-    // component itself showing is as good a sign the window is up.
-    private fun clickable(action: String): Boolean {
-        if (onScreen()) return true
-        println("SKIPPED SYNTHETIC $action $interfaceId:$componentId slot $slotId: not on screen")
-        return false
-    }
-
-    private fun onScreen(): Boolean {
-        if (interfaceId < 0 || componentId < 0) return false
-        if (interfaces.getComponent(interfaceId, componentId) != null) return true
-        return interfaces.getComponentRaw(interfaceId, componentId)?.visible == true
-    }
+    val hash: Int = (interfaceId shl 16) + componentId
 
     @JvmOverloads
     fun click(option: Int = 1): Boolean {
-        if (!clickable("COMPONENT")) return false
-        val op = if (option >= 6) DoActionOpcode.COMPONENT_SIXPLUS else (DoActionOpcode.COMPONENT)
-        op.fire(option, slotId, hash)
+        if (option <= 0 || !onScreen("COMPONENT")) return false
+        componentOpcodeFor(option).fire(option, slotId, hash)
         return true
     }
 
-    @JvmOverloads
-    /** Clicks the op named [name], ignoring case, read from the live component; false when it has no such op. */
     fun click(name: String): Boolean {
         val option = optionIndexOf(name)
         return option > 0 && click(option)
     }
 
-    /** The 1-based option for the op named [name], ignoring case, as the live component lists it; -1 when absent. */
     fun optionIndexOf(name: String): Int = component()?.optionIndexOf(name) ?: -1
 
-    /** The live component's op names, index 0 first; CS2-relabelled names included. */
-    val ops: List<String>
-        get() = component()?.ops ?: emptyList()
+    val ops: List<String> get() = component()?.ops.orEmpty()
 
-    /**
-     * This slot's live component. For a container slot that is the slot child, which carries the per-item ops and
-     * event mask; the container itself when it has no such child.
-     */
+    /** The live component, narrowed to the slot child when this names a container slot; that child carries the item ops. */
     fun component(): InterfaceComponent? {
         if (interfaceId < 0 || componentId < 0) return null
-        val root = interfaces.getComponent(interfaceId, componentId) ?: interfaces.getComponentRaw(interfaceId, componentId) ?: return null
+        val root = interfaces.getComponent(interfaceId, componentId)
+            ?: interfaces.getComponentRaw(interfaceId, componentId)
+            ?: return null
         if (slotId < 0) return root
-        val slots = root.createdChildren
-        if (slots.isEmpty()) return root
-        slots.getOrNull(slotId)?.takeIf { it.slotId == slotId }?.let { return it }
-        return slots.firstOrNull { it.slotId == slotId } ?: root
+        return slotChild(root.createdChildren, slotId) { it.slotId } ?: root
     }
 
     @JvmOverloads
-    fun dialogueContinue(param2: Int =-1): Boolean {
-        if (!clickable("DIALOGUE")) return false
+    fun dialogueContinue(param2: Int = -1): Boolean {
+        if (!onScreen("DIALOGUE")) return false
         DoActionOpcode.DIALOGUE.fire(0, param2, hash)
         return true
     }
 
     fun select(): Boolean {
-        if (!clickable("SELECT_COMPONENT")) return false
+        if (!onScreen("SELECT_COMPONENT")) return false
         DoActionOpcode.SELECT_COMPONENT.fire(0, slotId, hash)
         return true
     }
 
     fun target(): Boolean {
-        if (!clickable("SELECT_COMPONENT_ITEM")) return false
+        if (!onScreen("SELECT_COMPONENT_ITEM")) return false
         DoActionOpcode.SELECT_COMPONENT_ITEM.fire(0, slotId, hash)
         return true
     }
+
+    override fun toString(): String = "IFSlot($interfaceId:$componentId slot $slotId)"
+
+    /** Some windows keep their first component hidden while shown, so a visible raw component also counts. */
+    private fun onScreen(kind: String): Boolean {
+        val shown = interfaceId >= 0 && componentId >= 0 &&
+            (interfaces.getComponent(interfaceId, componentId) != null ||
+                interfaces.getComponentRaw(interfaceId, componentId)?.visible == true)
+        if (!shown) println("SKIPPED SYNTHETIC $kind $interfaceId:$componentId slot $slotId: not on screen")
+        return shown
+    }
 }
+
+internal fun componentOpcodeFor(option: Int): DoActionOpcode =
+    if (option >= SIXPLUS_OPTION) DoActionOpcode.COMPONENT_SIXPLUS else DoActionOpcode.COMPONENT
+
+/** The created child at index [slotId] when it holds that slot, else the first child that does. */
+internal fun <C> slotChild(children: List<C>, slotId: Int, slotOf: (C) -> Int): C? =
+    children.getOrNull(slotId)?.takeIf { slotOf(it) == slotId } ?: children.firstOrNull { slotOf(it) == slotId }

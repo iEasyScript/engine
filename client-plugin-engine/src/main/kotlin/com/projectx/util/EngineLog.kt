@@ -10,28 +10,30 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.CopyOnWriteArrayList
 
 object EngineLog {
-
     const val MAX_LINES = 100
 
-    val lines = CopyOnWriteArrayList<String>()
+    private val fileStamp = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss-SSS")
+    private val lineStamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+
+    private val stdout: PrintStream by lazy { PrintStream(FileOutputStream(FileDescriptor.out), true, Charsets.UTF_8) }
+    private val stderr: PrintStream by lazy { PrintStream(FileOutputStream(FileDescriptor.err), true, Charsets.UTF_8) }
+
+    val lines: CopyOnWriteArrayList<String> = CopyOnWriteArrayList()
 
     var file: File? = null
         private set
 
-    private val stampFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
-    private val fileNameFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss-SSS")
-    private val processStdout = PrintStream(FileOutputStream(FileDescriptor.out), true)
-    private var capture: PrintStream? = null
+    private var capture: StampingStream? = null
 
     fun install() {
         try {
-            val folder = File(File(System.getProperty("user.home"), ".projectx"), "logs")
-            folder.mkdirs()
+            close()
+            val dir = File(System.getProperty("user.home"), ".projectx/logs").apply { mkdirs() }
             val pid = ProcessHandle.current().pid()
             val now = LocalDateTime.now()
-            val target = File(folder, "projectx-${now.format(fileNameFormat)}-$pid.log")
+            val target = File(dir, "projectx-${now.format(fileStamp)}-$pid.log")
             file = target
-            lines += "Logging Initialized at ${now.format(stampFormat)}"
+            lines += "Logging Initialized at ${now.format(lineStamp)}"
             val stream = StampingStream(FileOutputStream(target, false))
             capture = stream
             System.setOut(stream)
@@ -43,9 +45,10 @@ object EngineLog {
     }
 
     fun close() {
-        System.setOut(processStdout)
-        System.setErr(processStdout)
-        capture?.close()
+        val active = capture ?: return
+        System.setOut(stdout)
+        System.setErr(stderr)
+        active.close()
         capture = null
     }
 
@@ -54,19 +57,19 @@ object EngineLog {
         while (lines.size > MAX_LINES) lines.removeAt(0)
     }
 
-    private class StampingStream(sink: OutputStream) : PrintStream(sink, true, Charsets.UTF_8) {
+    /** Stamps each println, writes it to the log file, echoes it to the real stdout and keeps it in [lines]. */
+    class StampingStream(out: OutputStream) : PrintStream(out, true, Charsets.UTF_8) {
+        override fun println(x: String?) = stamp(x.toString())
 
-        override fun println(x: String?) = emit(x.toString())
+        override fun println(x: Any?) = stamp(x.toString())
 
-        override fun println(x: Any?) = emit(x.toString())
+        override fun println() = stamp("")
 
-        override fun println() = emit("")
-
-        private fun emit(text: String) {
-            val line = "[${LocalDateTime.now().format(stampFormat)}] $text"
+        private fun stamp(text: String) {
+            val line = "[${LocalDateTime.now().format(lineStamp)}] $text"
             synchronized(this) {
                 super.println(line)
-                processStdout.println(line)
+                stdout.println(line)
                 remember(line)
             }
         }
