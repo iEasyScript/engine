@@ -299,6 +299,11 @@ custom), patches the client at launch, and can inject the engine — all from th
 recommended path on **native Windows** — see [Native Windows](#option-c--native-windows) for the
 prerequisites.
 
+On Windows the launcher writes `launcher.log` under `%APPDATA%\project-x-launcher\data\logs\`. Each
+start moves the previous session's log to `launcher-<UTC date_time>.log`, and the newest five are kept.
+To run the Windows launcher under Wine on Linux for development, `client/launcher/wine/setup-prefix.sh`
+prepares the prefix (WebView2 and a JDK) and `client/launcher/wine/run.sh` starts it against this tree.
+
 ### Option B — Manual dev flow
 
 Best for server/engine development.
