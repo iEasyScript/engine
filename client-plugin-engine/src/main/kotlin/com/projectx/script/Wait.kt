@@ -478,6 +478,16 @@ sealed class Wait {
         fun hopToWorld(world: Int, onResult: Consumer<Boolean>? = null): Wait =
             call(onResult) { this.hopToWorld(world) }
 
+        /** Exit to the lobby, waiting until it is up; [onResult] gets whether the client got there. Kotlin: `logout`. */
+        @JvmStatic
+        @JvmOverloads
+        fun logout(onResult: Consumer<Boolean>? = null): Wait = call(onResult) { this.logout() }
+
+        /** Enter the game from the lobby, waiting until in game; [onResult] gets whether it worked. Kotlin: `login`. */
+        @JvmStatic
+        @JvmOverloads
+        fun login(onResult: Consumer<Boolean>? = null): Wait = call(onResult) { this.login() }
+
         /** Raise the undead army, waiting for all three; [onResult] gets whether they stood. Kotlin: `summonConjures`. */
         @JvmStatic
         @JvmOverloads

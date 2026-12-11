@@ -202,6 +202,11 @@ public class JavaApiParityScript extends JavaScript implements ConfigurableScrip
         }
         if (attackable.size() + bones.size() + attackableNpcNamesNearby(15).size() > 0 && MAGIC_NOTEPAPER.isEmpty()) return Wait.ms(100);
 
+        // Logging in and out.
+        if (Player.isInLobby()) return Wait.login(loggedIn -> System.out.println("Logged in: " + loggedIn));
+        if (!Player.isLoggedIn()) return Wait.ms(600);
+        if (forgot && stunned) return Wait.sequence(() -> Wait.logout(inLobby -> {}), () -> Wait.login());
+
         // The "are you sure?" warning.
         if (isWarningOpen()) {
             return Wait.confirmWarning(closed -> System.out.println("Warning closed: " + closed));

@@ -1,21 +1,14 @@
 package com.projectx.scheduler
 
-import com.projectx.game.bootstrap.Bootstrap
-import com.projectx.game.input.Key
-import com.projectx.game.input.action.ActionInput
-import com.projectx.game.nxt.MainState
-import com.projectx.game.nxt.interfaces.ScreenRect
 import com.projectx.script.Script
 import com.projectx.script.api.bankOpen
-import com.projectx.script.api.clickKey
 import com.projectx.script.api.equipment
-import com.projectx.script.api.interfaces
 import com.projectx.script.api.inventory
 import com.projectx.script.api.loadBankPresetPaged
+import com.projectx.script.api.login
+import com.projectx.script.api.logout
 import com.projectx.script.api.openNearestBank
 import com.projectx.util.gaussian
-import world.gregs.voidps.gameval.Gameval
-import java.util.concurrent.ThreadLocalRandom
 
 /** How an engine job a plan ran ended: [failure] is null when it did what it was for. */
 internal data class TaskOutcome(val failure: String?)
@@ -45,77 +38,16 @@ internal abstract class PlanTask : Script() {
 
     override fun onStart() = Unit
     override fun onStop() = Unit
-
-    protected val mainState: Int get() = Bootstrap.client.mainState
-
-    protected fun rectOf(component: String): ScreenRect? {
-        val hash = Gameval.requireComponentHash(component)
-        val live = interfaces.getComponentRaw(hash ushr 16, hash and 0xFFFF) ?: return null
-        return live.screenRect?.takeIf { live.visible && it.width > 0 && it.height > 0 }
-    }
-
-    protected fun onScreen(component: String) = rectOf(component) != null
-
-    /**
-     * Clicks [component] with the mouse, the way a player would, so the game runs the button's own script: a fired
-     * component action skips it, and the logout and lobby buttons do all their work there.
-     */
-    protected suspend fun press(component: String): Boolean {
-        val rect = rectOf(component) ?: return false
-        val random = ThreadLocalRandom.current()
-        val x = rect.x + rect.width / 4 + random.nextInt(maxOf(1, rect.width / 2))
-        val y = rect.y + rect.height / 4 + random.nextInt(maxOf(1, rect.height / 2))
-        ActionInput.moveMouse(x, y)
-        delay(90, 40)
-        ActionInput.leftClickDown(x, y)
-        delay(70, 25)
-        ActionInput.leftClickUp(x, y)
-        return true
-    }
 }
 
-/** Leaves the game for the lobby through the Escape menu's Exit to Lobby. */
+/** Leaves the game for the lobby. */
 internal class LogOutTask : PlanTask() {
-    override suspend fun perform(): String? {
-        repeat(ATTEMPTS) {
-            if (mainState == MainState.LOBBY_SCREEN) return null
-            if (mainState == MainState.LOGGED_IN) {
-                if (!onScreen(EXIT_TO_LOBBY)) {
-                    clickKey(Key.ESCAPE)
-                    delayUntil(gaussian(2500L, 400L)) { onScreen(EXIT_TO_LOBBY) }
-                }
-                if (press(EXIT_TO_LOBBY)) {
-                    delayUntil(gaussian(4000L, 600L)) { mainState != MainState.LOGGED_IN || onScreen(CONFIRM) }
-                    if (onScreen(CONFIRM)) press(CONFIRM)
-                }
-            }
-            delayUntil(gaussian(25_000L, 3_000L)) { mainState == MainState.LOBBY_SCREEN }
-        }
-        return if (mainState == MainState.LOBBY_SCREEN) null else "the game would not go back to the lobby"
-    }
-
-    private companion object {
-        const val ATTEMPTS = 3
-        const val EXIT_TO_LOBBY = "escape_menu:logout_lobby_button"
-        const val CONFIRM = "escape_menu:esc_logout_yes_click"
-    }
+    override suspend fun perform(): String? = if (logout()) null else "the game would not go back to the lobby"
 }
 
-/** Enters the game from the lobby with its Play button. */
+/** Enters the game from the lobby. */
 internal class LogInTask : PlanTask() {
-    override suspend fun perform(): String? {
-        repeat(ATTEMPTS) {
-            if (mainState == MainState.LOGGED_IN) return null
-            delayUntil(gaussian(15_000L, 2_000L)) { onScreen(PLAY) || mainState == MainState.LOGGED_IN }
-            if (press(PLAY)) delayUntil(gaussian(90_000L, 5_000L)) { mainState == MainState.LOGGED_IN }
-        }
-        return if (mainState == MainState.LOGGED_IN) null else "the lobby's Play button did not get into the game"
-    }
-
-    private companion object {
-        const val ATTEMPTS = 3
-        const val PLAY = "lobbyscreen:login_button"
-    }
+    override suspend fun perform(): String? = if (login()) null else "the lobby's Play button did not get into the game"
 }
 
 /** Walks to the nearest bank and loads bank preset [preset], for the script that comes next. */
